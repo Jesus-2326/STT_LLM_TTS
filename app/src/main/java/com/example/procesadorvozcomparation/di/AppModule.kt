@@ -67,21 +67,21 @@ object AppModule {
 
     /**
      * Whisper Tiny — smallest model, fastest inference.
-     * Place `whisper-tiny.bin` in `app/src/main/assets/` before running.
+     * Asset file: `app/src/main/assets/ggml-tiny.bin`
      */
     @Provides
     @WhisperTiny
     fun provideWhisperTiny(@ApplicationContext context: Context): WhisperLocalSttEngine =
-        WhisperLocalSttEngine(context, modelName = "whisper-tiny.bin")
+        WhisperLocalSttEngine(context, modelFilename = "ggml-tiny.bin")
 
     /**
      * Whisper Base — better accuracy, higher RAM/CPU cost than Tiny.
-     * Place `whisper-base.bin` in `app/src/main/assets/` before running.
+     * Asset file: `app/src/main/assets/ggml-base.bin`
      */
     @Provides
     @WhisperBase
     fun provideWhisperBase(@ApplicationContext context: Context): WhisperLocalSttEngine =
-        WhisperLocalSttEngine(context, modelName = "whisper-base.bin")
+        WhisperLocalSttEngine(context, modelFilename = "ggml-base.bin")
 
     /** OpenAI Whisper cloud engine — requires OPENAI_API_KEY in local.properties. */
     @Provides

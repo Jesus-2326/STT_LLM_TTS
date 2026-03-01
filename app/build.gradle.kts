@@ -12,6 +12,7 @@ plugins {
 android {
     namespace = "com.example.procesadorvozcomparation"
     compileSdk = 35
+    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         applicationId = "com.example.procesadorvozcomparation"
@@ -35,6 +36,16 @@ android {
             "\"${localProperties.getProperty("OPENAI_API_KEY") ?: ""}\"")
         buildConfigField("String", "DEEPGRAM_API_KEY",
             "\"${localProperties.getProperty("DEEPGRAM_API_KEY") ?: ""}\"")
+
+        externalNativeBuild {
+            cmake {
+                cppFlags("-std=c++14", "-O3")
+            }
+        }
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -56,6 +67,13 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 }
 
