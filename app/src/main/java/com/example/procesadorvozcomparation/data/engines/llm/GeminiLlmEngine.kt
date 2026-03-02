@@ -5,27 +5,29 @@ import com.example.procesadorvozcomparation.data.network.llm.GeminiApi
 import com.example.procesadorvozcomparation.data.network.llm.GeminiContent
 import com.example.procesadorvozcomparation.data.network.llm.GeminiPart
 import com.example.procesadorvozcomparation.data.network.llm.GeminiRequest
+import com.example.procesadorvozcomparation.data.network.llm.GeminiResponse
 import com.example.procesadorvozcomparation.domain.engines.ChatTurn
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
-import com.example.procesadorvozcomparation.domain.engines.LlmResult
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 
 /**
- * LLM engine backed by the Google Gemini REST API (gemini-1.5-flash).
+ * LLM engine backed by the Google Gemini `streamGenerateContent` REST endpoint.
+ *
+ * The streaming response is a JSON array:
+ *   [ { GeminiResponse }, { GeminiResponse }, ... ]
+ *
+ * Because chunks may span multiple lines, this engine uses brace-counting to
+ * accumulate characters until a complete top-level JSON object `{...}` is detected,
+ * then parses it as a [GeminiResponse] and emits the contained text.
  *
  * Key differences from OpenAI/DeepSeek:
  * - Auth is via `?key=` query parameter (not a Bearer header).
- * - The system prompt is sent as `system_instruction` (top-level field), NOT as
- *   a message turn — Gemini has a dedicated slot for it.
- * - History role names: Gemini uses `"model"` where OpenAI uses `"assistant"`;
- *   this engine maps the domain role accordingly.
- * - `contents` must alternate user/model — this is maintained by the ViewModel
- *   appending turns symmetrically after each successful exchange.
- *
- * API key: set GEMINI_API_KEY in local.properties.
+ * - System prompt uses the `system_instruction` field (not a message turn).
+ * - History role: "assistant" → "model" per Gemini's convention.
  */
 class GeminiLlmEngine(
     private val api: GeminiApi,
@@ -36,11 +38,9 @@ class GeminiLlmEngine(
         systemPrompt: String,
         history: List<ChatTurn>,
         userMessage: String,
-    ): Flow<LlmResult> = flow {
-        val startTime = System.currentTimeMillis()
+    ): Flow<String> = flow {
         Log.d(TAG, "Sending to Gemini | history=${history.size} turns | \"${userMessage.take(60)}\"")
 
-        // Map domain role "assistant" → "model" (Gemini's expected role name).
         val contents = buildList {
             history.forEach { turn ->
                 val geminiRole = if (turn.role == "assistant") "model" else "user"
@@ -52,27 +52,52 @@ class GeminiLlmEngine(
         val request = GeminiRequest(
             systemInstruction = GeminiContent(
                 parts = listOf(GeminiPart(systemPrompt)),
-                // role is ignored for systemInstruction, but GeminiContent requires it.
                 role  = "user",
             ),
             contents = contents,
         )
 
-        try {
-            val response = api.generateContent(apiKey = apiKey, request = request)
-            val text = response.candidates
-                .firstOrNull()?.content?.parts
-                ?.joinToString("") { it.text }
-                .orEmpty()
-            Log.d(TAG, "Gemini response (${text.length} chars, ${System.currentTimeMillis() - startTime} ms)")
-            emit(LlmResult.Complete(text, System.currentTimeMillis() - startTime))
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini request failed", e)
-            emit(LlmResult.Error(e.message ?: "Gemini error", e))
+        val responseBody = api.streamGenerateContent(apiKey = apiKey, request = request)
+
+        responseBody.use { body ->
+            val source = body.source()
+            var braceDepth = 0
+            val jsonBuffer = StringBuilder()
+
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                for (c in line) {
+                    when (c) {
+                        '{' -> {
+                            braceDepth++
+                            jsonBuffer.append(c)
+                        }
+                        '}' -> {
+                            braceDepth--
+                            jsonBuffer.append(c)
+                            if (braceDepth == 0 && jsonBuffer.isNotEmpty()) {
+                                val json = jsonBuffer.toString()
+                                jsonBuffer.clear()
+                                try {
+                                    val chunk = gson.fromJson(json, GeminiResponse::class.java)
+                                    val text = chunk.candidates.firstOrNull()
+                                        ?.content?.parts?.joinToString("") { it.text }
+                                    if (!text.isNullOrEmpty()) emit(text)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Gemini chunk parse error: ${e.message}")
+                                }
+                            }
+                        }
+                        else -> if (braceDepth > 0) jsonBuffer.append(c)
+                    }
+                }
+            }
         }
+        Log.d(TAG, "Gemini stream complete")
     }.flowOn(Dispatchers.IO)
 
     companion object {
         private const val TAG = "GeminiLlmEngine"
+        private val gson = Gson()
     }
 }

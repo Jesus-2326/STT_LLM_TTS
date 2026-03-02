@@ -6,42 +6,106 @@ import android.util.Log
 import com.example.procesadorvozcomparation.data.network.llm.OpenAiApi
 import com.example.procesadorvozcomparation.data.network.tts.TtsRequest
 import com.example.procesadorvozcomparation.domain.engines.TtsEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
  * TTS engine backed by the OpenAI Speech API (tts-1 / nova voice).
  *
- * Pipeline per call:
- *   1. POST /v1/audio/speech → raw MP3 bytes in ResponseBody.
- *   2. Stream bytes to a temp file in the app cache directory.
- *   3. Play the file with [MediaPlayer]; suspend until playback completes.
- *   4. Release [MediaPlayer] and delete the temp file in a finally block.
- *
- * The entire operation runs on [Dispatchers.IO] so blocking calls (file I/O,
- * MediaPlayer.prepare) never touch the main thread.
+ * Architecture:
+ * - A [Channel] of type [Channel.UNLIMITED] holds sentences waiting to be synthesised.
+ * - A single consumer coroutine (running on [engineScope]) processes items in order:
+ *     1. POST /v1/audio/speech → raw MP3 bytes.
+ *     2. Stream bytes to a temp file in the app cache.
+ *     3. Play the file with [MediaPlayer]; await completion.
+ *     4. Delete the temp file.
+ * - [pendingCount] tracks items queued + in-progress; [isQueueActive] mirrors whether
+ *   the count is > 0.
+ * - [cancelAndClearQueue] cancels the consumer, drains the channel, resets the counter,
+ *   and restarts the consumer ready for future use.
  */
 class OpenAiTtsEngine(
     private val api: OpenAiApi,
     private val context: Context,
 ) : TtsEngine {
 
-    override suspend fun synthesizeAndPlay(text: String) = withContext(Dispatchers.IO) {
-        val startTime = System.currentTimeMillis()
-        Log.d(TAG, "Synthesising ${text.length} chars…")
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val queue = Channel<String>(Channel.UNLIMITED)
+    private val pendingCount = AtomicInteger(0)
 
+    private val _isQueueActive = MutableStateFlow(false)
+    override val isQueueActive: StateFlow<Boolean> = _isQueueActive.asStateFlow()
+
+    private var consumerJob: Job? = null
+
+    init {
+        startConsumer()
+    }
+
+    // ── TtsEngine implementation ──────────────────────────────────────────────
+
+    override fun enqueue(text: String) {
+        if (text.isBlank()) return
+        pendingCount.incrementAndGet()
+        _isQueueActive.value = true
+        queue.trySend(text)
+    }
+
+    override fun cancelAndClearQueue() {
+        consumerJob?.cancel()
+        // Drain any items still in the channel.
+        @Suppress("ControlFlowWithEmptyBody")
+        while (queue.tryReceive().isSuccess) { /* drain */ }
+        pendingCount.set(0)
+        _isQueueActive.value = false
+        // Restart consumer so the engine is ready for future enqueues.
+        startConsumer()
+    }
+
+    // ── Private helpers ───────────────────────────────────────────────────────
+
+    private fun startConsumer() {
+        consumerJob = engineScope.launch { processQueue() }
+    }
+
+    private suspend fun processQueue() {
+        for (text in queue) {
+            try {
+                downloadAndPlay(text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "TTS error for \"${text.take(40)}\"", e)
+            } finally {
+                if (pendingCount.decrementAndGet() == 0) {
+                    _isQueueActive.value = false
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadAndPlay(text: String) {
+        Log.d(TAG, "Synthesising ${text.length} chars: \"${text.take(40)}\"")
         val responseBody = api.generateSpeech(TtsRequest(input = text))
-
         val tempFile = File.createTempFile("tts_", ".mp3", context.cacheDir)
         try {
             tempFile.outputStream().use { out ->
                 responseBody.byteStream().copyTo(out)
             }
-            Log.d(TAG, "Audio saved (${tempFile.length()} bytes, ${System.currentTimeMillis() - startTime} ms)")
+            Log.d(TAG, "Audio saved (${tempFile.length()} bytes)")
             playFile(tempFile.absolutePath)
         } finally {
             tempFile.delete()
@@ -56,7 +120,7 @@ class OpenAiTtsEngine(
         val player = MediaPlayer()
         try {
             player.setDataSource(path)
-            player.prepare()   // blocking — acceptable on Dispatchers.IO
+            player.prepare()
             suspendCancellableCoroutine { cont ->
                 player.setOnCompletionListener {
                     Log.d(TAG, "Playback complete")

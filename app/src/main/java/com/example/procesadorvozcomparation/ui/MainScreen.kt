@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -27,6 +29,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -238,6 +241,29 @@ private fun ModularPanel(
 
     // ── Action buttons ────────────────────────────────────────────────────────
     when {
+        // AI is currently speaking — let the user interrupt it and start recording.
+        // Pressing this calls onStartRecording which already cancels the TTS queue
+        // before starting the mic, preventing acoustic echo.
+        ttsUiState is TtsUiState.Playing -> {
+            Button(
+                onClick = onStartRecording,
+                colors  = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                ),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment     = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector         = Icons.Filled.Stop,
+                        contentDescription  = "Interrupt AI speech",
+                        modifier            = Modifier.size(18.dp),
+                    )
+                    Text("Interrupt & Record")
+                }
+            }
+        }
         isSessionActive -> {
             Button(
                 onClick = onStopRecording,

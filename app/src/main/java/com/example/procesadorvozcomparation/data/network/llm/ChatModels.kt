@@ -13,6 +13,7 @@ data class ChatMessage(
 data class ChatRequest(
     @SerializedName("model")    val model: String,
     @SerializedName("messages") val messages: List<ChatMessage>,
+    @SerializedName("stream")   val stream: Boolean = false,
 )
 
 data class ChatResponse(

@@ -15,7 +15,6 @@ import com.example.procesadorvozcomparation.di.WhisperTiny
 import com.example.procesadorvozcomparation.domain.engines.ChatTurn
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
 import com.example.procesadorvozcomparation.domain.engines.LlmPersona
-import com.example.procesadorvozcomparation.domain.engines.LlmResult
 import com.example.procesadorvozcomparation.domain.engines.RealtimeConnectionState
 import com.example.procesadorvozcomparation.domain.engines.RealtimeEngine
 import com.example.procesadorvozcomparation.domain.engines.SttEngine
@@ -96,27 +95,9 @@ class MainViewModel @Inject constructor(
     private val realtimeEngine: RealtimeEngine,
 ) : ViewModel() {
 
-    init {
-        // Mirror the realtime engine's connection state into realtimeUiState so the
-        // UI never has to import the domain-level RealtimeConnectionState directly.
-        viewModelScope.launch {
-            realtimeEngine.connectionState.collect { state ->
-                _realtimeUiState.value = when (state) {
-                    RealtimeConnectionState.Idle        -> RealtimeUiState.Idle
-                    RealtimeConnectionState.Connecting  -> RealtimeUiState.Connecting
-                    RealtimeConnectionState.Connected   -> RealtimeUiState.Connected
-                    is RealtimeConnectionState.Error    -> RealtimeUiState.Error(state.message)
-                }
-            }
-        }
-    }
-
-    override fun onCleared() {
-        super.onCleared()
-        realtimeEngine.disconnect()
-    }
-
     // ── STT state ────────────────────────────────────────────────────────────
+    // All MutableStateFlow properties MUST be declared before init {} so they
+    // are non-null when the initial collection emission fires.
 
     private val _selectedProvider = MutableStateFlow(SttProvider.GOOGLE)
     val selectedProvider: StateFlow<SttProvider> = _selectedProvider.asStateFlow()
@@ -163,6 +144,35 @@ class MainViewModel @Inject constructor(
     private val _realtimeUiState = MutableStateFlow<RealtimeUiState>(RealtimeUiState.Idle)
     val realtimeUiState: StateFlow<RealtimeUiState> = _realtimeUiState.asStateFlow()
 
+    // ── Observers ─────────────────────────────────────────────────────────────
+
+    init {
+        // Mirror the realtime engine's connection state into realtimeUiState so the
+        // UI never has to import the domain-level RealtimeConnectionState directly.
+        viewModelScope.launch {
+            realtimeEngine.connectionState.collect { state ->
+                _realtimeUiState.value = when (state) {
+                    RealtimeConnectionState.Idle        -> RealtimeUiState.Idle
+                    RealtimeConnectionState.Connecting  -> RealtimeUiState.Connecting
+                    RealtimeConnectionState.Connected   -> RealtimeUiState.Connected
+                    is RealtimeConnectionState.Error    -> RealtimeUiState.Error(state.message)
+                }
+            }
+        }
+        // Mirror the TTS queue's active state into ttsUiState.
+        viewModelScope.launch {
+            ttsEngine.isQueueActive.collect { active ->
+                _ttsUiState.value = if (active) TtsUiState.Playing else TtsUiState.Idle
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        realtimeEngine.disconnect()
+        ttsEngine.cancelAndClearQueue()
+    }
+
     // ── Public API ───────────────────────────────────────────────────────────
 
     fun selectProvider(provider: SttProvider) {
@@ -193,8 +203,8 @@ class MainViewModel @Inject constructor(
     }
 
     fun selectTtsProvider(provider: TtsProvider) {
+        ttsEngine.cancelAndClearQueue()
         _selectedTtsProvider.value = provider
-        _ttsUiState.value = TtsUiState.Idle
     }
 
     fun selectAppMode(mode: AppMode) {
@@ -229,7 +239,7 @@ class MainViewModel @Inject constructor(
         llmJob?.cancel()
         llmJob = null
         _llmUiState.value = LlmUiState.Idle
-        _ttsUiState.value = TtsUiState.Idle
+        ttsEngine.cancelAndClearQueue()
         isRecordingFlow.value = true
 
         recognitionJob = viewModelScope.launch {
@@ -273,9 +283,9 @@ class MainViewModel @Inject constructor(
         llmJob?.cancel()
         llmJob = null
         chatHistory.clear()
+        ttsEngine.cancelAndClearQueue()
         _uiState.value = MainUiState.Idle
         _llmUiState.value = LlmUiState.Idle
-        _ttsUiState.value = TtsUiState.Idle
     }
 
     // ── Private helpers ──────────────────────────────────────────────────────
@@ -295,11 +305,6 @@ class MainViewModel @Inject constructor(
         LlmProvider.NONE      -> error("callLlm must not be called when provider is NONE")
     }
 
-    private fun activeTtsEngine(): TtsEngine = when (_selectedTtsProvider.value) {
-        TtsProvider.OPEN_AI -> ttsEngine
-        TtsProvider.NONE    -> error("activeTtsEngine must not be called when provider is NONE")
-    }
-
     private fun audioStreamFor(provider: SttProvider): Flow<ShortArray> =
         if (provider == SttProvider.GOOGLE) {
             emptyFlow()
@@ -310,55 +315,65 @@ class MainViewModel @Inject constructor(
         }
 
     /**
-     * Launches the LLM call in a dedicated job so it runs concurrently with
-     * the STT result being displayed. Cancelling [llmJob] stops it cleanly.
-     *
-     * A snapshot of [chatHistory] is taken before the call so that concurrent
-     * resets cannot corrupt the in-flight request. Turns are appended only on
-     * a successful [LlmResult.Complete] to keep history consistent.
+     * Launches the LLM call in a dedicated coroutine. Tokens are streamed from the
+     * engine and accumulated in [accumulator]. Each time a sentence boundary is
+     * detected the sentence is flushed to the TTS queue so playback starts before
+     * the full response is ready. Any remaining text is enqueued after the flow
+     * completes. Chat history is updated only on a fully successful exchange.
      */
     private fun callLlm(userMessage: String) {
         val systemPrompt = buildSystemPrompt(_selectedPersona.value)
         val historySnapshot = chatHistory.toList()
+        val accumulator = StringBuilder()
+        val fullTextBuilder = StringBuilder()
+        val startTime = System.currentTimeMillis()
 
         llmJob = viewModelScope.launch {
             _llmUiState.value = LlmUiState.Thinking
             try {
                 activeLlmEngine()
                     .sendMessage(systemPrompt, historySnapshot, userMessage)
-                    .collect { result ->
-                        when (result) {
-                            is LlmResult.Token    -> {
-                                val current = (_llmUiState.value as? LlmUiState.Response)?.text ?: ""
-                                _llmUiState.value = LlmUiState.Response(current + result.text, 0L)
+                    .collect { token ->
+                        accumulator.append(token)
+                        fullTextBuilder.append(token)
+                        // Update live text display as tokens arrive.
+                        _llmUiState.value = LlmUiState.Response(fullTextBuilder.toString(), 0L)
+                        // Flush complete sentences to TTS immediately.
+                        if (endsWithSentenceBoundary(accumulator.toString())) {
+                            val sentence = accumulator.toString().trim()
+                            accumulator.clear()
+                            if (sentence.isNotBlank() && _selectedTtsProvider.value != TtsProvider.NONE) {
+                                ttsEngine.enqueue(sentence)
                             }
-                            is LlmResult.Complete -> {
-                                _llmUiState.value =
-                                    LlmUiState.Response(result.fullText, result.latencyMs)
-                                // Append turns only after a confirmed success.
-                                chatHistory.add(ChatTurn("user", userMessage))
-                                chatHistory.add(ChatTurn("assistant", result.fullText))
-                                // Pipe LLM output into TTS if a provider is selected.
-                                if (_selectedTtsProvider.value != TtsProvider.NONE) {
-                                    _ttsUiState.value = TtsUiState.Playing
-                                    try {
-                                        activeTtsEngine().synthesizeAndPlay(result.fullText)
-                                        _ttsUiState.value = TtsUiState.Idle
-                                    } catch (e: Exception) {
-                                        _ttsUiState.value = TtsUiState.Error(e.message ?: "TTS error")
-                                    }
-                                }
-                            }
-                            is LlmResult.Error    -> _llmUiState.value =
-                                LlmUiState.Error(result.message)
                         }
                     }
+
+                // Flush any text that didn't end with a sentence boundary.
+                val remaining = accumulator.toString().trim()
+                if (remaining.isNotBlank() && _selectedTtsProvider.value != TtsProvider.NONE) {
+                    ttsEngine.enqueue(remaining)
+                }
+
+                val fullText = fullTextBuilder.toString()
+                _llmUiState.value = LlmUiState.Response(fullText, System.currentTimeMillis() - startTime)
+                chatHistory.add(ChatTurn("user", userMessage))
+                chatHistory.add(ChatTurn("assistant", fullText))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _llmUiState.value = LlmUiState.Error(e.message ?: "LLM error")
             }
         }
+    }
+
+    /**
+     * Returns true when [text] ends with a sentence-terminal character and is long
+     * enough to rule out common abbreviations (e.g. "U.S.", "Dr.").
+     */
+    private fun endsWithSentenceBoundary(text: String): Boolean {
+        val trimmed = text.trimEnd()
+        if (trimmed.length < 15) return false
+        return trimmed.last() in setOf('.', '?', '!', '\n')
     }
 
     private fun ByteArray.toPcmShortArray(): ShortArray =

@@ -6,22 +6,18 @@ import com.example.procesadorvozcomparation.data.network.llm.ChatRequest
 import com.example.procesadorvozcomparation.data.network.llm.DeepSeekApi
 import com.example.procesadorvozcomparation.domain.engines.ChatTurn
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
-import com.example.procesadorvozcomparation.domain.engines.LlmResult
+import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 
 /**
- * LLM engine backed by the DeepSeek Chat API (deepseek-chat).
+ * LLM engine backed by the DeepSeek Chat API (deepseek-chat), using SSE streaming.
  *
- * DeepSeek is wire-compatible with the OpenAI Chat Completions format;
- * only the base URL and model name differ. Message construction is identical:
- *   1. system  — [systemPrompt]
- *   2. user/assistant — [history] turns
- *   3. user    — [userMessage]
- *
- * API key: set DEEPSEEK_API_KEY in local.properties.
+ * DeepSeek is wire-compatible with the OpenAI Chat Completions SSE format;
+ * only the base URL (https://api.deepseek.com/) and model name differ.
  */
 class DeepSeekLlmEngine(private val api: DeepSeekApi) : LlmEngine {
 
@@ -29,8 +25,7 @@ class DeepSeekLlmEngine(private val api: DeepSeekApi) : LlmEngine {
         systemPrompt: String,
         history: List<ChatTurn>,
         userMessage: String,
-    ): Flow<LlmResult> = flow {
-        val startTime = System.currentTimeMillis()
+    ): Flow<String> = flow {
         Log.d(TAG, "Sending to DeepSeek | history=${history.size} turns | \"${userMessage.take(60)}\"")
 
         val messages = buildList {
@@ -41,20 +36,45 @@ class DeepSeekLlmEngine(private val api: DeepSeekApi) : LlmEngine {
             add(ChatMessage(role = "user", content = userMessage))
         }
 
-        try {
-            val response = api.chatCompletion(
-                ChatRequest(model = "deepseek-chat", messages = messages)
-            )
-            val text = response.choices.firstOrNull()?.message?.content.orEmpty()
-            Log.d(TAG, "DeepSeek response (${text.length} chars, ${System.currentTimeMillis() - startTime} ms)")
-            emit(LlmResult.Complete(text, System.currentTimeMillis() - startTime))
-        } catch (e: Exception) {
-            Log.e(TAG, "DeepSeek request failed", e)
-            emit(LlmResult.Error(e.message ?: "DeepSeek error", e))
+        val responseBody = api.chatCompletionStream(
+            ChatRequest(model = "deepseek-chat", messages = messages, stream = true)
+        )
+
+        responseBody.use { body ->
+            val source = body.source()
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data: ")) continue
+                val json = line.removePrefix("data: ").trim()
+                if (json == "[DONE]") break
+                try {
+                    val chunk = gson.fromJson(json, SseChunk::class.java)
+                    val text = chunk.choices?.firstOrNull()?.delta?.content
+                    if (!text.isNullOrEmpty()) emit(text)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not parse SSE chunk: ${json.take(100)}")
+                }
+            }
         }
+        Log.d(TAG, "DeepSeek stream complete")
     }.flowOn(Dispatchers.IO)
+
+    // ── Private SSE response models ───────────────────────────────────────────
+
+    private data class SseChunk(
+        @SerializedName("choices") val choices: List<SseChoice>?,
+    )
+
+    private data class SseChoice(
+        @SerializedName("delta") val delta: SseDelta?,
+    )
+
+    private data class SseDelta(
+        @SerializedName("content") val content: String?,
+    )
 
     companion object {
         private const val TAG = "DeepSeekLlmEngine"
+        private val gson = Gson()
     }
 }
