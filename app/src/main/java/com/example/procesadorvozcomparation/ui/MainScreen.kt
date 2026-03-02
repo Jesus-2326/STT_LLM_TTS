@@ -1,26 +1,30 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
 package com.example.procesadorvozcomparation.ui
+
 import android.Manifest
-import androidx.compose.material3.ExperimentalMaterial3Api
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
@@ -41,11 +45,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.procesadorvozcomparation.domain.engines.LlmPersona
 
 @Composable
 fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
-    val uiState       by viewModel.uiState.collectAsStateWithLifecycle()
-    val selectedProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
+    val uiState             by viewModel.uiState.collectAsStateWithLifecycle()
+    val selectedSttProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
+    val selectedLlmProvider by viewModel.selectedLlmProvider.collectAsStateWithLifecycle()
+    val selectedPersona     by viewModel.selectedPersona.collectAsStateWithLifecycle()
+    val selectedTtsProvider by viewModel.selectedTtsProvider.collectAsStateWithLifecycle()
+    val llmUiState          by viewModel.llmUiState.collectAsStateWithLifecycle()
+    val ttsUiState          by viewModel.ttsUiState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var permissionGranted by remember {
@@ -55,7 +65,6 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
-
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -63,37 +72,88 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
         if (isGranted) viewModel.startRecording()
     }
 
+    // Dropdowns disabled while a recording/transcription session is active.
     val isSessionActive = uiState is MainUiState.Recording || uiState is MainUiState.Transcribing
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Top,
     ) {
+        Spacer(modifier = Modifier.height(32.dp))
+
         Text(
-            text = "AI Voice Benchmark",
+            text  = "AI Voice Benchmark",
             style = MaterialTheme.typography.headlineMedium,
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Engine selector ──────────────────────────────────────────────────
+        // ── STT engine selector ───────────────────────────────────────────────
         ProviderDropdown(
-            selected = selectedProvider,
+            label    = "STT Engine",
+            selected = selectedSttProvider.label,
+            entries  = SttProvider.entries.map { it.label },
             enabled  = !isSessionActive,
-            onProviderSelected = { viewModel.selectProvider(it) },
+            onSelect = { idx -> viewModel.selectProvider(SttProvider.entries[idx]) },
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ── LLM provider selector ─────────────────────────────────────────────
+        ProviderDropdown(
+            label    = "LLM Provider",
+            selected = selectedLlmProvider.label,
+            entries  = LlmProvider.entries.map { it.label },
+            enabled  = !isSessionActive,
+            onSelect = { idx -> viewModel.selectLlmProvider(LlmProvider.entries[idx]) },
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ── Personality selector (only relevant when a LLM is active) ─────────
+        ProviderDropdown(
+            label    = "Personality",
+            selected = selectedPersona.label,
+            entries  = LlmPersona.entries.map { it.label },
+            enabled  = !isSessionActive && selectedLlmProvider != LlmProvider.NONE,
+            onSelect = { idx -> viewModel.selectPersona(LlmPersona.entries[idx]) },
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ── TTS provider selector ─────────────────────────────────────────────
+        ProviderDropdown(
+            label    = "TTS Provider",
+            selected = selectedTtsProvider.label,
+            entries  = TtsProvider.entries.map { it.label },
+            enabled  = !isSessionActive,
+            onSelect = { idx -> viewModel.selectTtsProvider(TtsProvider.entries[idx]) },
         )
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── Status card ──────────────────────────────────────────────────────
-        StatusCard(uiState = uiState)
+        // ── STT status card ───────────────────────────────────────────────────
+        SttStatusCard(uiState = uiState)
+
+        // ── LLM response card (only when a provider is selected) ──────────────
+        if (selectedLlmProvider != LlmProvider.NONE) {
+            Spacer(modifier = Modifier.height(12.dp))
+            LlmResponseCard(llmUiState = llmUiState)
+        }
+
+        // ── TTS status indicator (only when a provider is selected) ───────────
+        if (selectedTtsProvider != TtsProvider.NONE) {
+            Spacer(modifier = Modifier.height(12.dp))
+            TtsStatusCard(ttsUiState = ttsUiState)
+        }
 
         Spacer(modifier = Modifier.height(32.dp))
 
-        // ── Action button ────────────────────────────────────────────────────
+        // ── Action buttons ────────────────────────────────────────────────────
         when {
             isSessionActive -> {
                 Button(
@@ -122,6 +182,8 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedButton(onClick = { viewModel.stopRecording() }) { Text("Cancel") }
         }
+
+        Spacer(modifier = Modifier.height(32.dp))
     }
 }
 
@@ -129,41 +191,46 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
 // Sub-composables
 // ---------------------------------------------------------------------------
 
+/**
+ * Generic labelled dropdown backed by a flat list of string entries.
+ * Using indices avoids exposing enum types to the composable layer.
+ */
 @Composable
 private fun ProviderDropdown(
-    selected: SttProvider,
+    label: String,
+    selected: String,
+    entries: List<String>,
     enabled: Boolean,
-    onProviderSelected: (SttProvider) -> Unit,
+    onSelect: (Int) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
     ExposedDropdownMenuBox(
-        expanded  = expanded && enabled,
+        expanded         = expanded && enabled,
         onExpandedChange = { if (enabled) expanded = it },
-        modifier  = Modifier.fillMaxWidth(),
+        modifier         = Modifier.fillMaxWidth(),
     ) {
         OutlinedTextField(
-            value        = selected.label,
+            value         = selected,
             onValueChange = {},
-            readOnly     = true,
-            enabled      = enabled,
-            label        = { Text("STT Engine") },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
-            modifier     = Modifier
+            readOnly      = true,
+            enabled       = enabled,
+            label         = { Text(label) },
+            trailingIcon  = {
+                ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled)
+            },
+            modifier      = Modifier
                 .fillMaxWidth()
                 .menuAnchor(),
         )
         ExposedDropdownMenu(
-            expanded          = expanded && enabled,
-            onDismissRequest  = { expanded = false },
+            expanded         = expanded && enabled,
+            onDismissRequest = { expanded = false },
         ) {
-            SttProvider.entries.forEach { provider ->
+            entries.forEachIndexed { idx, entry ->
                 DropdownMenuItem(
-                    text    = { Text(provider.label) },
-                    onClick = {
-                        onProviderSelected(provider)
-                        expanded = false
-                    },
+                    text    = { Text(entry) },
+                    onClick = { onSelect(idx); expanded = false },
                 )
             }
         }
@@ -171,7 +238,7 @@ private fun ProviderDropdown(
 }
 
 @Composable
-private fun StatusCard(uiState: MainUiState) {
+private fun SttStatusCard(uiState: MainUiState) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors   = CardDefaults.cardColors(
@@ -179,16 +246,16 @@ private fun StatusCard(uiState: MainUiState) {
         ),
     ) {
         Box(
-            modifier        = Modifier
+            modifier         = Modifier
                 .fillMaxWidth()
                 .padding(24.dp),
             contentAlignment = Alignment.Center,
         ) {
             when (uiState) {
                 MainUiState.Idle -> Text(
-                    text  = "Select an engine and press 'Start Recording'.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.outline,
+                    text      = "Select an engine and press 'Start Recording'.",
+                    style     = MaterialTheme.typography.bodyMedium,
+                    color     = MaterialTheme.colorScheme.outline,
                     textAlign = TextAlign.Center,
                 )
 
@@ -206,8 +273,8 @@ private fun StatusCard(uiState: MainUiState) {
                     CircularProgressIndicator(modifier = Modifier.size(32.dp))
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text  = uiState.partialText,
-                        style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
+                        text      = uiState.partialText,
+                        style     = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
                         textAlign = TextAlign.Center,
                     )
                 }
@@ -216,22 +283,138 @@ private fun StatusCard(uiState: MainUiState) {
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text  = uiState.text,
-                        style = MaterialTheme.typography.bodyLarge,
+                        text      = uiState.text,
+                        style     = MaterialTheme.typography.bodyLarge,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text  = "Latency: ${uiState.latencyMs} ms",
+                        text  = "STT latency: ${uiState.latencyMs} ms",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline,
                     )
                 }
 
                 is MainUiState.Error -> Text(
-                    text  = "Error: ${uiState.message}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
+                    text      = "STT error: ${uiState.message}",
+                    style     = MaterialTheme.typography.bodyMedium,
+                    color     = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TtsStatusCard(ttsUiState: TtsUiState) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors   = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer
+        ),
+    ) {
+        Box(
+            modifier         = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (ttsUiState) {
+                TtsUiState.Idle -> Text(
+                    text      = "TTS will play the response automatically.",
+                    style     = MaterialTheme.typography.bodySmall,
+                    color     = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.6f),
+                    textAlign = TextAlign.Center,
+                )
+
+                TtsUiState.Playing -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment     = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color    = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Text(
+                        text  = "Speaking…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                }
+
+                is TtsUiState.Error -> Text(
+                    text      = "TTS error: ${ttsUiState.message}",
+                    style     = MaterialTheme.typography.bodySmall,
+                    color     = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LlmResponseCard(llmUiState: LlmUiState) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors   = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        ),
+    ) {
+        Box(
+            modifier         = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (llmUiState) {
+                LlmUiState.Idle -> Text(
+                    text      = "LLM response will appear here after transcription.",
+                    style     = MaterialTheme.typography.bodyMedium,
+                    color     = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f),
+                    textAlign = TextAlign.Center,
+                )
+
+                LlmUiState.Thinking -> Column(
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                        color    = MaterialTheme.colorScheme.secondary,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text  = "Thinking…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+
+                is LlmUiState.Response -> Column(
+                    modifier            = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.Start,
+                ) {
+                    Text(
+                        text  = llmUiState.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    if (llmUiState.latencyMs > 0L) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text  = "LLM latency: ${llmUiState.latencyMs} ms",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f),
+                        )
+                    }
+                }
+
+                is LlmUiState.Error -> Text(
+                    text      = "LLM error: ${llmUiState.message}",
+                    style     = MaterialTheme.typography.bodyMedium,
+                    color     = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                 )
             }

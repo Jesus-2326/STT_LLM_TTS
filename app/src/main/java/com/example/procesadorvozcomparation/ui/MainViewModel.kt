@@ -7,10 +7,19 @@ import com.example.procesadorvozcomparation.data.engines.stt.DeepgramCloudSttEng
 import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.OpenAiCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.WhisperLocalSttEngine
+import com.example.procesadorvozcomparation.di.DeepSeekLlm
+import com.example.procesadorvozcomparation.di.GeminiLlm
+import com.example.procesadorvozcomparation.di.OpenAiLlm
 import com.example.procesadorvozcomparation.di.WhisperBase
 import com.example.procesadorvozcomparation.di.WhisperTiny
+import com.example.procesadorvozcomparation.domain.engines.ChatTurn
+import com.example.procesadorvozcomparation.domain.engines.LlmEngine
+import com.example.procesadorvozcomparation.domain.engines.LlmPersona
+import com.example.procesadorvozcomparation.domain.engines.LlmResult
 import com.example.procesadorvozcomparation.domain.engines.SttEngine
 import com.example.procesadorvozcomparation.domain.engines.SttResult
+import com.example.procesadorvozcomparation.domain.engines.TtsEngine
+import com.example.procesadorvozcomparation.domain.engines.buildSystemPrompt
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -25,10 +34,10 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 // ---------------------------------------------------------------------------
-// Provider enum
+// Provider enums
 // ---------------------------------------------------------------------------
 
-/** All supported STT engines, shown in the UI dropdown. */
+/** All supported STT engines, shown in the STT dropdown. */
 enum class SttProvider(val label: String) {
     GOOGLE("Google (Hybrid)"),
     WHISPER_LOCAL_TINY("Whisper Tiny (Local)"),
@@ -37,29 +46,42 @@ enum class SttProvider(val label: String) {
     DEEPGRAM("Deepgram (Cloud)"),
 }
 
+/** All supported LLM backends, shown in the LLM dropdown. */
+enum class LlmProvider(val label: String) {
+    NONE("Disabled"),
+    OPENAI("OpenAI GPT-4o mini"),
+    DEEPSEEK("DeepSeek Chat"),
+    GEMINI("Google Gemini 1.5 Flash"),
+}
+
+/** All supported TTS backends, shown in the TTS dropdown. */
+enum class TtsProvider(val label: String) {
+    NONE("Disabled"),
+    OPEN_AI("OpenAI TTS (Nova)"),
+}
+
 // ---------------------------------------------------------------------------
 // ViewModel
 // ---------------------------------------------------------------------------
 
-/**
- * Drives the main benchmark screen.
- *
- * All five STT engines are injected as concrete types. [selectProvider] switches
- * the active engine at runtime without restarting the app. The ViewModel decides
- * which audio stream to pass to each engine:
- *
- * - [SttProvider.GOOGLE]             → [emptyFlow] (SpeechRecognizer owns the mic)
- * - All other providers              → [AudioRecorder] stream converted to [ShortArray]
- */
 @HiltViewModel
 class MainViewModel @Inject constructor(
     private val audioRecorder: AudioRecorder,
+    // STT engines
     private val googleStt: GoogleLocalSttEngine,
     @WhisperTiny private val whisperTiny: WhisperLocalSttEngine,
     @WhisperBase  private val whisperBase: WhisperLocalSttEngine,
     private val openAiStt: OpenAiCloudSttEngine,
     private val deepgramStt: DeepgramCloudSttEngine,
+    // LLM engines
+    @OpenAiLlm   private val openAiLlm: LlmEngine,
+    @DeepSeekLlm private val deepSeekLlm: LlmEngine,
+    @GeminiLlm   private val geminiLlm: LlmEngine,
+    // TTS engine
+    private val ttsEngine: TtsEngine,
 ) : ViewModel() {
+
+    // ── STT state ────────────────────────────────────────────────────────────
 
     private val _selectedProvider = MutableStateFlow(SttProvider.GOOGLE)
     val selectedProvider: StateFlow<SttProvider> = _selectedProvider.asStateFlow()
@@ -68,65 +90,102 @@ class MainViewModel @Inject constructor(
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var recognitionJob: Job? = null
-
-    /**
-     * Flag that controls the audio stream lifecycle for PCM-based engines.
-     * Setting it to `false` completes the [AudioRecorder] flow gracefully, allowing
-     * batch engines (OpenAI, Whisper) to finish processing before the job ends.
-     */
     private val isRecordingFlow = MutableStateFlow(false)
+
+    // ── LLM state ────────────────────────────────────────────────────────────
+
+    private val _selectedLlmProvider = MutableStateFlow(LlmProvider.NONE)
+    val selectedLlmProvider: StateFlow<LlmProvider> = _selectedLlmProvider.asStateFlow()
+
+    private val _selectedPersona = MutableStateFlow(LlmPersona.DIRECT_ASSISTANT)
+    val selectedPersona: StateFlow<LlmPersona> = _selectedPersona.asStateFlow()
+
+    private val _llmUiState = MutableStateFlow<LlmUiState>(LlmUiState.Idle)
+    val llmUiState: StateFlow<LlmUiState> = _llmUiState.asStateFlow()
+
+    private var llmJob: Job? = null
+
+    /** Ordered conversation turns; cleared on persona/provider change and reset. */
+    private val chatHistory = mutableListOf<ChatTurn>()
+
+    // ── TTS state ─────────────────────────────────────────────────────────────
+
+    private val _selectedTtsProvider = MutableStateFlow(TtsProvider.NONE)
+    val selectedTtsProvider: StateFlow<TtsProvider> = _selectedTtsProvider.asStateFlow()
+
+    private val _ttsUiState = MutableStateFlow<TtsUiState>(TtsUiState.Idle)
+    val ttsUiState: StateFlow<TtsUiState> = _ttsUiState.asStateFlow()
 
     // ── Public API ───────────────────────────────────────────────────────────
 
-    /**
-     * Switches the active engine. Any ongoing session is hard-cancelled first
-     * because the user is actively abandoning it to try a different engine.
-     * The UI resets to [MainUiState.Idle].
-     */
     fun selectProvider(provider: SttProvider) {
         isRecordingFlow.value = false
         recognitionJob?.cancel()
         recognitionJob = null
+        llmJob?.cancel()
+        llmJob = null
         _selectedProvider.value = provider
         _uiState.value = MainUiState.Idle
+        _llmUiState.value = LlmUiState.Idle
     }
 
-    /** Starts a recording / recognition session with the currently selected engine. */
+    fun selectLlmProvider(provider: LlmProvider) {
+        llmJob?.cancel()
+        llmJob = null
+        chatHistory.clear()
+        _selectedLlmProvider.value = provider
+        _llmUiState.value = LlmUiState.Idle
+    }
+
+    fun selectPersona(persona: LlmPersona) {
+        llmJob?.cancel()
+        llmJob = null
+        chatHistory.clear()
+        _selectedPersona.value = persona
+        _llmUiState.value = LlmUiState.Idle
+    }
+
+    fun selectTtsProvider(provider: TtsProvider) {
+        _selectedTtsProvider.value = provider
+        _ttsUiState.value = TtsUiState.Idle
+    }
+
     fun startRecording() {
         if (_uiState.value is MainUiState.Recording) return
         recognitionJob?.cancel()
+        llmJob?.cancel()
+        llmJob = null
+        _llmUiState.value = LlmUiState.Idle
+        _ttsUiState.value = TtsUiState.Idle
         isRecordingFlow.value = true
+
         recognitionJob = viewModelScope.launch {
             _uiState.value = MainUiState.Recording
             val provider = _selectedProvider.value
             try {
-                activeEngine(provider)
+                activeSttEngine(provider)
                     .transcribe(audioStreamFor(provider))
                     .collect { result ->
-                        _uiState.value = when (result) {
-                            is SttResult.Partial -> MainUiState.Transcribing(result.text)
-                            is SttResult.Final   -> MainUiState.Result(result.text, result.latencyMs)
-                            is SttResult.Error   -> MainUiState.Error(result.message)
+                        when (result) {
+                            is SttResult.Partial -> _uiState.value = MainUiState.Transcribing(result.text)
+                            is SttResult.Final   -> {
+                                _uiState.value = MainUiState.Result(result.text, result.latencyMs)
+                                // Auto-pipe the transcription into the active LLM engine.
+                                if (_selectedLlmProvider.value != LlmProvider.NONE) {
+                                    callLlm(result.text)
+                                }
+                            }
+                            is SttResult.Error   -> _uiState.value = MainUiState.Error(result.message)
                         }
                     }
             } catch (e: CancellationException) {
-                throw e // must not swallow; lets coroutine cancel cleanly
+                throw e
             } catch (e: Exception) {
                 _uiState.value = MainUiState.Error(e.message ?: "Unexpected error")
             }
         }
     }
 
-    /**
-     * Stops the audio stream gracefully by flipping [isRecordingFlow] to `false`.
-     *
-     * This completes the [AudioRecorder] flow naturally, so batch engines
-     * (OpenAI, Whisper) can finish uploading / processing the already-captured audio
-     * before the job ends. The coroutine is NOT cancelled here.
-     *
-     * If the UI is still in [MainUiState.Recording] (no partial results yet), it is
-     * advanced to [MainUiState.Transcribing] so the user sees feedback while waiting.
-     */
     fun stopRecording() {
         isRecordingFlow.value = false
         if (_uiState.value is MainUiState.Recording) {
@@ -134,14 +193,21 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /** Clears a displayed result or error and returns to [MainUiState.Idle]. */
     fun reset() {
+        isRecordingFlow.value = false
+        recognitionJob?.cancel()
+        recognitionJob = null
+        llmJob?.cancel()
+        llmJob = null
+        chatHistory.clear()
         _uiState.value = MainUiState.Idle
+        _llmUiState.value = LlmUiState.Idle
+        _ttsUiState.value = TtsUiState.Idle
     }
 
     // ── Private helpers ──────────────────────────────────────────────────────
 
-    private fun activeEngine(provider: SttProvider): SttEngine = when (provider) {
+    private fun activeSttEngine(provider: SttProvider): SttEngine = when (provider) {
         SttProvider.GOOGLE             -> googleStt
         SttProvider.WHISPER_LOCAL_TINY -> whisperTiny
         SttProvider.WHISPER_LOCAL_BASE -> whisperBase
@@ -149,16 +215,18 @@ class MainViewModel @Inject constructor(
         SttProvider.DEEPGRAM           -> deepgramStt
     }
 
-    /**
-     * Returns the appropriate audio stream for the given provider.
-     *
-     * [SttProvider.GOOGLE] receives an empty flow because [GoogleLocalSttEngine]
-     * manages the microphone through [android.speech.SpeechRecognizer] internally.
-     * Every other engine receives the [AudioRecorder] output converted to [ShortArray].
-     *
-     * [AudioRecorder.startRecording] is a cold flow — it only opens the hardware mic
-     * when the engine starts collecting.
-     */
+    private fun activeLlmEngine(): LlmEngine = when (_selectedLlmProvider.value) {
+        LlmProvider.OPENAI    -> openAiLlm
+        LlmProvider.DEEPSEEK  -> deepSeekLlm
+        LlmProvider.GEMINI    -> geminiLlm
+        LlmProvider.NONE      -> error("callLlm must not be called when provider is NONE")
+    }
+
+    private fun activeTtsEngine(): TtsEngine = when (_selectedTtsProvider.value) {
+        TtsProvider.OPEN_AI -> ttsEngine
+        TtsProvider.NONE    -> error("activeTtsEngine must not be called when provider is NONE")
+    }
+
     private fun audioStreamFor(provider: SttProvider): Flow<ShortArray> =
         if (provider == SttProvider.GOOGLE) {
             emptyFlow()
@@ -168,7 +236,58 @@ class MainViewModel @Inject constructor(
                 .map { bytes -> bytes.toPcmShortArray() }
         }
 
-    /** Converts little-endian 16-bit PCM [ByteArray] → [ShortArray]. */
+    /**
+     * Launches the LLM call in a dedicated job so it runs concurrently with
+     * the STT result being displayed. Cancelling [llmJob] stops it cleanly.
+     *
+     * A snapshot of [chatHistory] is taken before the call so that concurrent
+     * resets cannot corrupt the in-flight request. Turns are appended only on
+     * a successful [LlmResult.Complete] to keep history consistent.
+     */
+    private fun callLlm(userMessage: String) {
+        val systemPrompt = buildSystemPrompt(_selectedPersona.value)
+        val historySnapshot = chatHistory.toList()
+
+        llmJob = viewModelScope.launch {
+            _llmUiState.value = LlmUiState.Thinking
+            try {
+                activeLlmEngine()
+                    .sendMessage(systemPrompt, historySnapshot, userMessage)
+                    .collect { result ->
+                        when (result) {
+                            is LlmResult.Token    -> {
+                                val current = (_llmUiState.value as? LlmUiState.Response)?.text ?: ""
+                                _llmUiState.value = LlmUiState.Response(current + result.text, 0L)
+                            }
+                            is LlmResult.Complete -> {
+                                _llmUiState.value =
+                                    LlmUiState.Response(result.fullText, result.latencyMs)
+                                // Append turns only after a confirmed success.
+                                chatHistory.add(ChatTurn("user", userMessage))
+                                chatHistory.add(ChatTurn("assistant", result.fullText))
+                                // Pipe LLM output into TTS if a provider is selected.
+                                if (_selectedTtsProvider.value != TtsProvider.NONE) {
+                                    _ttsUiState.value = TtsUiState.Playing
+                                    try {
+                                        activeTtsEngine().synthesizeAndPlay(result.fullText)
+                                        _ttsUiState.value = TtsUiState.Idle
+                                    } catch (e: Exception) {
+                                        _ttsUiState.value = TtsUiState.Error(e.message ?: "TTS error")
+                                    }
+                                }
+                            }
+                            is LlmResult.Error    -> _llmUiState.value =
+                                LlmUiState.Error(result.message)
+                        }
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _llmUiState.value = LlmUiState.Error(e.message ?: "LLM error")
+            }
+        }
+    }
+
     private fun ByteArray.toPcmShortArray(): ShortArray =
         ShortArray(size / 2) { i ->
             ((this[i * 2].toInt() and 0xFF) or (this[i * 2 + 1].toInt() shl 8)).toShort()
@@ -179,11 +298,35 @@ class MainViewModel @Inject constructor(
 // UI State
 // ---------------------------------------------------------------------------
 
-/** Represents every possible state of the main benchmark screen. */
 sealed interface MainUiState {
     data object Idle : MainUiState
     data object Recording : MainUiState
     data class Transcribing(val partialText: String) : MainUiState
     data class Result(val text: String, val latencyMs: Long) : MainUiState
     data class Error(val message: String) : MainUiState
+}
+
+sealed interface LlmUiState {
+    /** No LLM call in progress; card is shown in placeholder state. */
+    data object Idle : LlmUiState
+
+    /** Waiting for the API to respond. */
+    data object Thinking : LlmUiState
+
+    /** Response received successfully. */
+    data class Response(val text: String, val latencyMs: Long) : LlmUiState
+
+    /** An error occurred during the LLM call. */
+    data class Error(val message: String) : LlmUiState
+}
+
+sealed interface TtsUiState {
+    /** No TTS playback in progress. */
+    data object Idle : TtsUiState
+
+    /** Audio is currently being synthesised or played. */
+    data object Playing : TtsUiState
+
+    /** An error occurred during TTS synthesis or playback. */
+    data class Error(val message: String) : TtsUiState
 }

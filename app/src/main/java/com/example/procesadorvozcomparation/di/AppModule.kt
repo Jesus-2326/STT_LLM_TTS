@@ -1,11 +1,21 @@
 package com.example.procesadorvozcomparation.di
 
 import android.content.Context
+import com.example.procesadorvozcomparation.BuildConfig
 import com.example.procesadorvozcomparation.data.audio.AudioRecorder
+import com.example.procesadorvozcomparation.data.engines.llm.DeepSeekLlmEngine
+import com.example.procesadorvozcomparation.data.engines.llm.GeminiLlmEngine
+import com.example.procesadorvozcomparation.data.engines.llm.OpenAiLlmEngine
 import com.example.procesadorvozcomparation.data.engines.stt.DeepgramCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.OpenAiCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.WhisperLocalSttEngine
+import com.example.procesadorvozcomparation.data.engines.tts.OpenAiTtsEngine
+import com.example.procesadorvozcomparation.data.network.llm.DeepSeekApi
+import com.example.procesadorvozcomparation.data.network.llm.GeminiApi
+import com.example.procesadorvozcomparation.data.network.llm.OpenAiApi
+import com.example.procesadorvozcomparation.domain.engines.LlmEngine
+import com.example.procesadorvozcomparation.domain.engines.TtsEngine
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -13,18 +23,26 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
 import javax.inject.Singleton
 
 /**
  * Application-level Hilt module.
  *
- * ## Engine binding strategy
- * All engines are provided as their **concrete types**. The active engine is selected
- * at runtime by [com.example.procesadorvozcomparation.ui.MainViewModel] based on the
- * user's [com.example.procesadorvozcomparation.ui.SttProvider] choice.
+ * ## STT engines
+ * Provided as concrete types; the active engine is selected at runtime by MainViewModel.
  *
- * When a production abstraction layer is needed (e.g. A/B testing, feature flags),
- * add a `@Binds`-based EngineModule that maps [SttProvider] → [SttEngine].
+ * ## LLM engines
+ * Each engine is bound to the [LlmEngine] interface and distinguished by a qualifier
+ * ([OpenAiLlm], [DeepSeekLlm], [GeminiLlm]). API keys are read from BuildConfig,
+ * which in turn reads them from local.properties (never committed to VCS):
+ *
+ *   local.properties:
+ *     OPENAI_API_KEY=sk-...
+ *     DEEPSEEK_API_KEY=sk-...
+ *     GEMINI_API_KEY=AIza...
+ *     DEEPGRAM_API_KEY=...
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -33,8 +51,9 @@ object AppModule {
     // ── Infrastructure ───────────────────────────────────────────────────────
 
     /**
-     * Singleton [OkHttpClient] shared across all cloud engines.
-     * BASIC logging only — switch to BODY in debug builds if needed.
+     * Base [OkHttpClient] shared by STT cloud engines.
+     * LLM engines each create a client derived from this one via [newBuilder],
+     * adding their own auth interceptor without modifying the shared instance.
      */
     @Provides
     @Singleton
@@ -46,10 +65,6 @@ object AppModule {
 
     // ── Audio input ──────────────────────────────────────────────────────────
 
-    /**
-     * Singleton [AudioRecorder]: one instance is enough since only one session can be
-     * active at a time and [android.media.AudioRecord] is expensive to create.
-     */
     @Provides
     @Singleton
     fun provideAudioRecorder(@ApplicationContext context: Context): AudioRecorder =
@@ -57,39 +72,119 @@ object AppModule {
 
     // ── STT Engines ──────────────────────────────────────────────────────────
 
-    /**
-     * Google on-device / hybrid engine.
-     * Not singleton — [android.speech.SpeechRecognizer] is stateful and single-use.
-     */
     @Provides
     fun provideGoogleLocalSttEngine(@ApplicationContext context: Context): GoogleLocalSttEngine =
         GoogleLocalSttEngine(context)
 
-    /**
-     * Whisper Tiny — smallest model, fastest inference.
-     * Asset file: `app/src/main/assets/ggml-tiny.bin`
-     */
     @Provides
     @WhisperTiny
     fun provideWhisperTiny(@ApplicationContext context: Context): WhisperLocalSttEngine =
         WhisperLocalSttEngine(context, modelFilename = "ggml-tiny.bin")
 
-    /**
-     * Whisper Base — better accuracy, higher RAM/CPU cost than Tiny.
-     * Asset file: `app/src/main/assets/ggml-base.bin`
-     */
     @Provides
     @WhisperBase
     fun provideWhisperBase(@ApplicationContext context: Context): WhisperLocalSttEngine =
         WhisperLocalSttEngine(context, modelFilename = "ggml-base.bin")
 
-    /** OpenAI Whisper cloud engine — requires OPENAI_API_KEY in local.properties. */
     @Provides
     fun provideOpenAiCloudSttEngine(httpClient: OkHttpClient): OpenAiCloudSttEngine =
-        OpenAiCloudSttEngine(httpClient)
+        OpenAiCloudSttEngine(httpClient, apiKey = BuildConfig.OPENAI_API_KEY)
 
-    /** Deepgram streaming cloud engine — requires DEEPGRAM_API_KEY in local.properties. */
     @Provides
     fun provideDeepgramCloudSttEngine(httpClient: OkHttpClient): DeepgramCloudSttEngine =
-        DeepgramCloudSttEngine(httpClient)
+        DeepgramCloudSttEngine(httpClient, apiKey = BuildConfig.DEEPGRAM_API_KEY)
+
+    // ── LLM Retrofit API interfaces ──────────────────────────────────────────
+
+    /**
+     * Retrofit instance for OpenAI.
+     * Auth is injected as a request interceptor so the API key never appears in source.
+     */
+    @Provides
+    @Singleton
+    fun provideOpenAiApi(base: OkHttpClient): OpenAiApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.openai.com/")
+            .client(
+                base.newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder()
+                                .header("Authorization", "Bearer ${BuildConfig.OPENAI_API_KEY}")
+                                .build()
+                        )
+                    }
+                    .build()
+            )
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(OpenAiApi::class.java)
+
+    /** Retrofit instance for DeepSeek (OpenAI-compatible format, different base URL). */
+    @Provides
+    @Singleton
+    fun provideDeepSeekApi(base: OkHttpClient): DeepSeekApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.deepseek.com/")
+            .client(
+                base.newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder()
+                                .header("Authorization", "Bearer ${BuildConfig.DEEPSEEK_API_KEY}")
+                                .build()
+                        )
+                    }
+                    .build()
+            )
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(DeepSeekApi::class.java)
+
+    /**
+     * Retrofit instance for Google Gemini.
+     * Auth is via a `?key=` query parameter added inside [GeminiLlmEngine], not a header.
+     */
+    @Provides
+    @Singleton
+    fun provideGeminiApi(base: OkHttpClient): GeminiApi =
+        Retrofit.Builder()
+            .baseUrl("https://generativelanguage.googleapis.com/")
+            .client(base)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(GeminiApi::class.java)
+
+    // ── LLM Engines ──────────────────────────────────────────────────────────
+
+    @Provides
+    @Singleton
+    @OpenAiLlm
+    fun provideOpenAiLlmEngine(api: OpenAiApi): LlmEngine =
+        OpenAiLlmEngine(api)
+
+    @Provides
+    @Singleton
+    @DeepSeekLlm
+    fun provideDeepSeekLlmEngine(api: DeepSeekApi): LlmEngine =
+        DeepSeekLlmEngine(api)
+
+    @Provides
+    @Singleton
+    @GeminiLlm
+    fun provideGeminiLlmEngine(api: GeminiApi): LlmEngine =
+        GeminiLlmEngine(api, apiKey = BuildConfig.GEMINI_API_KEY)
+
+    // ── TTS Engines ──────────────────────────────────────────────────────────
+
+    /**
+     * OpenAI TTS engine reuses the same [OpenAiApi] Retrofit instance that
+     * serves the LLM chat endpoint — same base URL and auth interceptor.
+     */
+    @Provides
+    @Singleton
+    fun provideOpenAiTtsEngine(
+        api: OpenAiApi,
+        @ApplicationContext context: Context,
+    ): TtsEngine = OpenAiTtsEngine(api, context)
 }

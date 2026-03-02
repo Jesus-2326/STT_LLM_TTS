@@ -31,12 +31,13 @@ import okio.ByteString.Companion.toByteString
  * 4. After [MAX_STREAM_DURATION_MS] (or when the audio stream ends), a `CloseStream`
  *    message is sent and the connection closes gracefully.
  *
- * ## API Key
- * Set `val apiKey` inside [transcribe] to your Deepgram key for testing.
- *
  * @param httpClient Shared [OkHttpClient] injected from [com.example.procesadorvozcomparation.di.AppModule].
+ * @param apiKey Deepgram API key — read from `BuildConfig.DEEPGRAM_API_KEY` (set in local.properties).
  */
-class DeepgramCloudSttEngine(private val httpClient: OkHttpClient) : SttEngine {
+class DeepgramCloudSttEngine(
+    private val httpClient: OkHttpClient,
+    private val apiKey: String,
+) : SttEngine {
 
     companion object {
         private const val TAG = "DeepgramCloudSttEngine"
@@ -53,7 +54,6 @@ class DeepgramCloudSttEngine(private val httpClient: OkHttpClient) : SttEngine {
     private val gson = Gson()
 
     override fun transcribe(audioStream: Flow<ShortArray>): Flow<SttResult> = callbackFlow {
-        val apiKey = "" // TODO: inject via BuildConfig.DEEPGRAM_API_KEY
         val startTime = System.currentTimeMillis()
         var webSocket: WebSocket? = null
 

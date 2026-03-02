@@ -32,12 +32,13 @@ import kotlin.coroutines.resumeWithException
  * the audio stream ends), then builds a WAV file and POSTs it to the transcriptions
  * endpoint. Cancelling the coroutine before collection ends aborts the request.
  *
- * ## API Key
- * Set `val apiKey` inside [transcribe] to your OpenAI key for testing.
- *
  * @param httpClient Shared [OkHttpClient] injected from [com.example.procesadorvozcomparation.di.AppModule].
+ * @param apiKey OpenAI API key — read from `BuildConfig.OPENAI_API_KEY` (set in local.properties).
  */
-class OpenAiCloudSttEngine(private val httpClient: OkHttpClient) : SttEngine {
+class OpenAiCloudSttEngine(
+    private val httpClient: OkHttpClient,
+    private val apiKey: String,
+) : SttEngine {
 
     companion object {
         private const val TAG = "OpenAiCloudSttEngine"
@@ -48,7 +49,6 @@ class OpenAiCloudSttEngine(private val httpClient: OkHttpClient) : SttEngine {
     }
 
     override fun transcribe(audioStream: Flow<ShortArray>): Flow<SttResult> = flow {
-        val apiKey = "" // TODO: inject via BuildConfig.OPENAI_API_KEY
         val startTime = System.currentTimeMillis()
 
         emit(SttResult.Partial("Recording… (max ${MAX_RECORDING_DURATION_MS / 1000}s)"))

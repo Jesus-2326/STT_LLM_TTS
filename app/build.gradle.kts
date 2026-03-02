@@ -36,6 +36,10 @@ android {
             "\"${localProperties.getProperty("OPENAI_API_KEY") ?: ""}\"")
         buildConfigField("String", "DEEPGRAM_API_KEY",
             "\"${localProperties.getProperty("DEEPGRAM_API_KEY") ?: ""}\"")
+        buildConfigField("String", "DEEPSEEK_API_KEY",
+            "\"${localProperties.getProperty("DEEPSEEK_API_KEY") ?: ""}\"")
+        buildConfigField("String", "GEMINI_API_KEY",
+            "\"${localProperties.getProperty("GEMINI_API_KEY") ?: ""}\"")
 
         externalNativeBuild {
             cmake {
