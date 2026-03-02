@@ -1,1 +1,4 @@
 /build
+
+# Large model weights — never commit to git
+*.bin
