@@ -16,6 +16,8 @@ import com.example.procesadorvozcomparation.domain.engines.ChatTurn
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
 import com.example.procesadorvozcomparation.domain.engines.LlmPersona
 import com.example.procesadorvozcomparation.domain.engines.LlmResult
+import com.example.procesadorvozcomparation.domain.engines.RealtimeConnectionState
+import com.example.procesadorvozcomparation.domain.engines.RealtimeEngine
 import com.example.procesadorvozcomparation.domain.engines.SttEngine
 import com.example.procesadorvozcomparation.domain.engines.SttResult
 import com.example.procesadorvozcomparation.domain.engines.TtsEngine
@@ -60,6 +62,17 @@ enum class TtsProvider(val label: String) {
     OPEN_AI("OpenAI TTS (Nova)"),
 }
 
+/** Top-level pipeline mode selector. */
+enum class AppMode(val label: String) {
+    MODULAR("Modular"),
+    REALTIME("Realtime"),
+}
+
+/** All supported end-to-end realtime providers. */
+enum class RealtimeProvider(val label: String) {
+    OPENAI_REALTIME("OpenAI Realtime"),
+}
+
 // ---------------------------------------------------------------------------
 // ViewModel
 // ---------------------------------------------------------------------------
@@ -79,7 +92,29 @@ class MainViewModel @Inject constructor(
     @GeminiLlm   private val geminiLlm: LlmEngine,
     // TTS engine
     private val ttsEngine: TtsEngine,
+    // Realtime engine
+    private val realtimeEngine: RealtimeEngine,
 ) : ViewModel() {
+
+    init {
+        // Mirror the realtime engine's connection state into realtimeUiState so the
+        // UI never has to import the domain-level RealtimeConnectionState directly.
+        viewModelScope.launch {
+            realtimeEngine.connectionState.collect { state ->
+                _realtimeUiState.value = when (state) {
+                    RealtimeConnectionState.Idle        -> RealtimeUiState.Idle
+                    RealtimeConnectionState.Connecting  -> RealtimeUiState.Connecting
+                    RealtimeConnectionState.Connected   -> RealtimeUiState.Connected
+                    is RealtimeConnectionState.Error    -> RealtimeUiState.Error(state.message)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        realtimeEngine.disconnect()
+    }
 
     // ── STT state ────────────────────────────────────────────────────────────
 
@@ -116,6 +151,18 @@ class MainViewModel @Inject constructor(
     private val _ttsUiState = MutableStateFlow<TtsUiState>(TtsUiState.Idle)
     val ttsUiState: StateFlow<TtsUiState> = _ttsUiState.asStateFlow()
 
+    // ── App mode + Realtime state ──────────────────────────────────────────────
+
+    private val _appMode = MutableStateFlow(AppMode.MODULAR)
+    val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
+
+    private val _selectedRealtimeProvider = MutableStateFlow(RealtimeProvider.OPENAI_REALTIME)
+    val selectedRealtimeProvider: StateFlow<RealtimeProvider> =
+        _selectedRealtimeProvider.asStateFlow()
+
+    private val _realtimeUiState = MutableStateFlow<RealtimeUiState>(RealtimeUiState.Idle)
+    val realtimeUiState: StateFlow<RealtimeUiState> = _realtimeUiState.asStateFlow()
+
     // ── Public API ───────────────────────────────────────────────────────────
 
     fun selectProvider(provider: SttProvider) {
@@ -148,6 +195,32 @@ class MainViewModel @Inject constructor(
     fun selectTtsProvider(provider: TtsProvider) {
         _selectedTtsProvider.value = provider
         _ttsUiState.value = TtsUiState.Idle
+    }
+
+    fun selectAppMode(mode: AppMode) {
+        if (mode == _appMode.value) return
+        // Clean up whichever side we're leaving.
+        if (_appMode.value == AppMode.MODULAR) {
+            isRecordingFlow.value = false
+            recognitionJob?.cancel(); recognitionJob = null
+            llmJob?.cancel();         llmJob         = null
+        } else {
+            realtimeEngine.disconnect()
+        }
+        _appMode.value = mode
+    }
+
+    fun selectRealtimeProvider(provider: RealtimeProvider) {
+        realtimeEngine.disconnect()
+        _selectedRealtimeProvider.value = provider
+    }
+
+    fun startRealtimeSession() {
+        realtimeEngine.connect()
+    }
+
+    fun stopRealtimeSession() {
+        realtimeEngine.disconnect()
     }
 
     fun startRecording() {
@@ -329,4 +402,18 @@ sealed interface TtsUiState {
 
     /** An error occurred during TTS synthesis or playback. */
     data class Error(val message: String) : TtsUiState
+}
+
+sealed interface RealtimeUiState {
+    /** No active session. */
+    data object Idle : RealtimeUiState
+
+    /** WebSocket handshake in progress. */
+    data object Connecting : RealtimeUiState
+
+    /** Session is open and ready to stream audio. */
+    data object Connected : RealtimeUiState
+
+    /** Connection failed or was lost unexpectedly. */
+    data class Error(val message: String) : RealtimeUiState
 }

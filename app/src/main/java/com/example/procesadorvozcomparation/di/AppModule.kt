@@ -6,6 +6,7 @@ import com.example.procesadorvozcomparation.data.audio.AudioRecorder
 import com.example.procesadorvozcomparation.data.engines.llm.DeepSeekLlmEngine
 import com.example.procesadorvozcomparation.data.engines.llm.GeminiLlmEngine
 import com.example.procesadorvozcomparation.data.engines.llm.OpenAiLlmEngine
+import com.example.procesadorvozcomparation.data.engines.realtime.OpenAiRealtimeEngine
 import com.example.procesadorvozcomparation.data.engines.stt.DeepgramCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.OpenAiCloudSttEngine
@@ -15,6 +16,7 @@ import com.example.procesadorvozcomparation.data.network.llm.DeepSeekApi
 import com.example.procesadorvozcomparation.data.network.llm.GeminiApi
 import com.example.procesadorvozcomparation.data.network.llm.OpenAiApi
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
+import com.example.procesadorvozcomparation.domain.engines.RealtimeEngine
 import com.example.procesadorvozcomparation.domain.engines.TtsEngine
 import dagger.Module
 import dagger.Provides
@@ -174,6 +176,18 @@ object AppModule {
     @GeminiLlm
     fun provideGeminiLlmEngine(api: GeminiApi): LlmEngine =
         GeminiLlmEngine(api, apiKey = BuildConfig.GEMINI_API_KEY)
+
+    // ── Realtime Engine ──────────────────────────────────────────────────────
+
+    /**
+     * OpenAI Realtime engine uses the shared [OkHttpClient].
+     * Auth is added as a per-request header inside [OpenAiRealtimeEngine.connect],
+     * so no interceptor is needed here.
+     */
+    @Provides
+    @Singleton
+    fun provideRealtimeEngine(base: OkHttpClient): RealtimeEngine =
+        OpenAiRealtimeEngine(base, apiKey = BuildConfig.OPENAI_API_KEY)
 
     // ── TTS Engines ──────────────────────────────────────────────────────────
 

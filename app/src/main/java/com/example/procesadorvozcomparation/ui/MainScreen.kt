@@ -30,6 +30,8 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,13 +51,21 @@ import com.example.procesadorvozcomparation.domain.engines.LlmPersona
 
 @Composable
 fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
-    val uiState             by viewModel.uiState.collectAsStateWithLifecycle()
-    val selectedSttProvider by viewModel.selectedProvider.collectAsStateWithLifecycle()
-    val selectedLlmProvider by viewModel.selectedLlmProvider.collectAsStateWithLifecycle()
-    val selectedPersona     by viewModel.selectedPersona.collectAsStateWithLifecycle()
-    val selectedTtsProvider by viewModel.selectedTtsProvider.collectAsStateWithLifecycle()
-    val llmUiState          by viewModel.llmUiState.collectAsStateWithLifecycle()
-    val ttsUiState          by viewModel.ttsUiState.collectAsStateWithLifecycle()
+    // ── Shared state ─────────────────────────────────────────────────────────
+    val appMode                 by viewModel.appMode.collectAsStateWithLifecycle()
+
+    // Modular
+    val uiState                 by viewModel.uiState.collectAsStateWithLifecycle()
+    val selectedSttProvider     by viewModel.selectedProvider.collectAsStateWithLifecycle()
+    val selectedLlmProvider     by viewModel.selectedLlmProvider.collectAsStateWithLifecycle()
+    val selectedPersona         by viewModel.selectedPersona.collectAsStateWithLifecycle()
+    val selectedTtsProvider     by viewModel.selectedTtsProvider.collectAsStateWithLifecycle()
+    val llmUiState              by viewModel.llmUiState.collectAsStateWithLifecycle()
+    val ttsUiState              by viewModel.ttsUiState.collectAsStateWithLifecycle()
+
+    // Realtime
+    val selectedRealtimeProvider by viewModel.selectedRealtimeProvider.collectAsStateWithLifecycle()
+    val realtimeUiState          by viewModel.realtimeUiState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var permissionGranted by remember {
@@ -72,14 +82,11 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
         if (isGranted) viewModel.startRecording()
     }
 
-    // Dropdowns disabled while a recording/transcription session is active.
-    val isSessionActive = uiState is MainUiState.Recording || uiState is MainUiState.Transcribing
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(24.dp),
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Top,
     ) {
@@ -90,100 +97,216 @@ fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {
             style = MaterialTheme.typography.headlineMedium,
         )
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(16.dp))
 
-        // ── STT engine selector ───────────────────────────────────────────────
-        ProviderDropdown(
-            label    = "STT Engine",
-            selected = selectedSttProvider.label,
-            entries  = SttProvider.entries.map { it.label },
-            enabled  = !isSessionActive,
-            onSelect = { idx -> viewModel.selectProvider(SttProvider.entries[idx]) },
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // ── LLM provider selector ─────────────────────────────────────────────
-        ProviderDropdown(
-            label    = "LLM Provider",
-            selected = selectedLlmProvider.label,
-            entries  = LlmProvider.entries.map { it.label },
-            enabled  = !isSessionActive,
-            onSelect = { idx -> viewModel.selectLlmProvider(LlmProvider.entries[idx]) },
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // ── Personality selector (only relevant when a LLM is active) ─────────
-        ProviderDropdown(
-            label    = "Personality",
-            selected = selectedPersona.label,
-            entries  = LlmPersona.entries.map { it.label },
-            enabled  = !isSessionActive && selectedLlmProvider != LlmProvider.NONE,
-            onSelect = { idx -> viewModel.selectPersona(LlmPersona.entries[idx]) },
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // ── TTS provider selector ─────────────────────────────────────────────
-        ProviderDropdown(
-            label    = "TTS Provider",
-            selected = selectedTtsProvider.label,
-            entries  = TtsProvider.entries.map { it.label },
-            enabled  = !isSessionActive,
-            onSelect = { idx -> viewModel.selectTtsProvider(TtsProvider.entries[idx]) },
-        )
+        // ── Mode selector ─────────────────────────────────────────────────────
+        TabRow(selectedTabIndex = appMode.ordinal) {
+            AppMode.entries.forEach { mode ->
+                Tab(
+                    selected = appMode == mode,
+                    onClick  = { viewModel.selectAppMode(mode) },
+                    text     = { Text(mode.label) },
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // ── STT status card ───────────────────────────────────────────────────
-        SttStatusCard(uiState = uiState)
+        // ── Panel switches on mode ────────────────────────────────────────────
+        when (appMode) {
+            AppMode.MODULAR -> ModularPanel(
+                uiState              = uiState,
+                selectedSttProvider  = selectedSttProvider,
+                selectedLlmProvider  = selectedLlmProvider,
+                selectedPersona      = selectedPersona,
+                selectedTtsProvider  = selectedTtsProvider,
+                llmUiState           = llmUiState,
+                ttsUiState           = ttsUiState,
+                permissionGranted    = permissionGranted,
+                onSelectStt          = { idx -> viewModel.selectProvider(SttProvider.entries[idx]) },
+                onSelectLlm          = { idx -> viewModel.selectLlmProvider(LlmProvider.entries[idx]) },
+                onSelectPersona      = { idx -> viewModel.selectPersona(LlmPersona.entries[idx]) },
+                onSelectTts          = { idx -> viewModel.selectTtsProvider(TtsProvider.entries[idx]) },
+                onStartRecording     = {
+                    if (permissionGranted) viewModel.startRecording()
+                    else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onStopRecording      = { viewModel.stopRecording() },
+                onReset              = { viewModel.reset() },
+            )
 
-        // ── LLM response card (only when a provider is selected) ──────────────
-        if (selectedLlmProvider != LlmProvider.NONE) {
-            Spacer(modifier = Modifier.height(12.dp))
-            LlmResponseCard(llmUiState = llmUiState)
-        }
-
-        // ── TTS status indicator (only when a provider is selected) ───────────
-        if (selectedTtsProvider != TtsProvider.NONE) {
-            Spacer(modifier = Modifier.height(12.dp))
-            TtsStatusCard(ttsUiState = ttsUiState)
-        }
-
-        Spacer(modifier = Modifier.height(32.dp))
-
-        // ── Action buttons ────────────────────────────────────────────────────
-        when {
-            isSessionActive -> {
-                Button(
-                    onClick = { viewModel.stopRecording() },
-                    colors  = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    ),
-                ) { Text("Stop") }
-            }
-            uiState is MainUiState.Result || uiState is MainUiState.Error -> {
-                Button(onClick = { viewModel.reset() }) { Text("Reset") }
-            }
-            else -> {
-                Button(
-                    onClick = {
-                        if (permissionGranted) viewModel.startRecording()
-                        else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                ) {
-                    Text(if (permissionGranted) "Start Recording" else "Grant Mic & Record")
-                }
-            }
-        }
-
-        if (uiState is MainUiState.Transcribing) {
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(onClick = { viewModel.stopRecording() }) { Text("Cancel") }
+            AppMode.REALTIME -> RealtimePanel(
+                selectedProvider = selectedRealtimeProvider,
+                realtimeUiState  = realtimeUiState,
+                onSelectProvider = { idx ->
+                    viewModel.selectRealtimeProvider(RealtimeProvider.entries[idx])
+                },
+                onStartSession   = { viewModel.startRealtimeSession() },
+                onStopSession    = { viewModel.stopRealtimeSession() },
+            )
         }
 
         Spacer(modifier = Modifier.height(32.dp))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mode panels
+// ---------------------------------------------------------------------------
+
+/** All modular-pipeline controls, extracted verbatim from the original MainScreen. */
+@Composable
+private fun ModularPanel(
+    uiState:             MainUiState,
+    selectedSttProvider: SttProvider,
+    selectedLlmProvider: LlmProvider,
+    selectedPersona:     LlmPersona,
+    selectedTtsProvider: TtsProvider,
+    llmUiState:          LlmUiState,
+    ttsUiState:          TtsUiState,
+    permissionGranted:   Boolean,
+    onSelectStt:         (Int) -> Unit,
+    onSelectLlm:         (Int) -> Unit,
+    onSelectPersona:     (Int) -> Unit,
+    onSelectTts:         (Int) -> Unit,
+    onStartRecording:    () -> Unit,
+    onStopRecording:     () -> Unit,
+    onReset:             () -> Unit,
+) {
+    val isSessionActive = uiState is MainUiState.Recording || uiState is MainUiState.Transcribing
+
+    // ── STT engine selector ───────────────────────────────────────────────────
+    ProviderDropdown(
+        label    = "STT Engine",
+        selected = selectedSttProvider.label,
+        entries  = SttProvider.entries.map { it.label },
+        enabled  = !isSessionActive,
+        onSelect = onSelectStt,
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // ── LLM provider selector ─────────────────────────────────────────────────
+    ProviderDropdown(
+        label    = "LLM Provider",
+        selected = selectedLlmProvider.label,
+        entries  = LlmProvider.entries.map { it.label },
+        enabled  = !isSessionActive,
+        onSelect = onSelectLlm,
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // ── Personality selector (only relevant when a LLM is active) ─────────────
+    ProviderDropdown(
+        label    = "Personality",
+        selected = selectedPersona.label,
+        entries  = LlmPersona.entries.map { it.label },
+        enabled  = !isSessionActive && selectedLlmProvider != LlmProvider.NONE,
+        onSelect = onSelectPersona,
+    )
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    // ── TTS provider selector ─────────────────────────────────────────────────
+    ProviderDropdown(
+        label    = "TTS Provider",
+        selected = selectedTtsProvider.label,
+        entries  = TtsProvider.entries.map { it.label },
+        enabled  = !isSessionActive,
+        onSelect = onSelectTts,
+    )
+
+    Spacer(modifier = Modifier.height(24.dp))
+
+    // ── STT status card ───────────────────────────────────────────────────────
+    SttStatusCard(uiState = uiState)
+
+    // ── LLM response card ─────────────────────────────────────────────────────
+    if (selectedLlmProvider != LlmProvider.NONE) {
+        Spacer(modifier = Modifier.height(12.dp))
+        LlmResponseCard(llmUiState = llmUiState)
+    }
+
+    // ── TTS status indicator ──────────────────────────────────────────────────
+    if (selectedTtsProvider != TtsProvider.NONE) {
+        Spacer(modifier = Modifier.height(12.dp))
+        TtsStatusCard(ttsUiState = ttsUiState)
+    }
+
+    Spacer(modifier = Modifier.height(32.dp))
+
+    // ── Action buttons ────────────────────────────────────────────────────────
+    when {
+        isSessionActive -> {
+            Button(
+                onClick = onStopRecording,
+                colors  = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error
+                ),
+            ) { Text("Stop") }
+        }
+        uiState is MainUiState.Result || uiState is MainUiState.Error -> {
+            Button(onClick = onReset) { Text("Reset") }
+        }
+        else -> {
+            Button(onClick = onStartRecording) {
+                Text(if (permissionGranted) "Start Recording" else "Grant Mic & Record")
+            }
+        }
+    }
+
+    if (uiState is MainUiState.Transcribing) {
+        Spacer(modifier = Modifier.height(12.dp))
+        OutlinedButton(onClick = onStopRecording) { Text("Cancel") }
+    }
+}
+
+/** Realtime session controls. */
+@Composable
+private fun RealtimePanel(
+    selectedProvider: RealtimeProvider,
+    realtimeUiState:  RealtimeUiState,
+    onSelectProvider: (Int) -> Unit,
+    onStartSession:   () -> Unit,
+    onStopSession:    () -> Unit,
+) {
+    val isActive = realtimeUiState is RealtimeUiState.Connected ||
+                   realtimeUiState is RealtimeUiState.Connecting
+
+    // ── Realtime provider selector ────────────────────────────────────────────
+    ProviderDropdown(
+        label    = "Realtime Provider",
+        selected = selectedProvider.label,
+        entries  = RealtimeProvider.entries.map { it.label },
+        enabled  = !isActive,
+        onSelect = onSelectProvider,
+    )
+
+    Spacer(modifier = Modifier.height(24.dp))
+
+    // ── Connection status card ────────────────────────────────────────────────
+    RealtimeStatusCard(realtimeUiState = realtimeUiState)
+
+    Spacer(modifier = Modifier.height(32.dp))
+
+    // ── Session button ────────────────────────────────────────────────────────
+    when (realtimeUiState) {
+        RealtimeUiState.Connected -> Button(
+            onClick = onStopSession,
+            colors  = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error
+            ),
+        ) { Text("Stop Session") }
+
+        RealtimeUiState.Connecting -> Button(
+            onClick  = {},
+            enabled  = false,
+        ) { Text("Connecting…") }
+
+        else -> Button(onClick = onStartSession) {
+            Text("Start Realtime Session")
+        }
     }
 }
 
@@ -347,6 +470,66 @@ private fun TtsStatusCard(ttsUiState: TtsUiState) {
                 is TtsUiState.Error -> Text(
                     text      = "TTS error: ${ttsUiState.message}",
                     style     = MaterialTheme.typography.bodySmall,
+                    color     = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RealtimeStatusCard(realtimeUiState: RealtimeUiState) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors   = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        ),
+    ) {
+        Box(
+            modifier         = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (realtimeUiState) {
+                RealtimeUiState.Idle -> Text(
+                    text      = "Select a provider and press 'Start Realtime Session'.",
+                    style     = MaterialTheme.typography.bodyMedium,
+                    color     = MaterialTheme.colorScheme.outline,
+                    textAlign = TextAlign.Center,
+                )
+
+                RealtimeUiState.Connecting -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment     = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    Text(
+                        text  = "Connecting…",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+
+                RealtimeUiState.Connected -> Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment     = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(
+                        modifier    = Modifier.size(24.dp),
+                        color       = MaterialTheme.colorScheme.primary,
+                        strokeWidth = 3.dp,
+                    )
+                    Text(
+                        text  = "Session active — streaming audio",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                is RealtimeUiState.Error -> Text(
+                    text      = "Connection error: ${realtimeUiState.message}",
+                    style     = MaterialTheme.typography.bodyMedium,
                     color     = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                 )
