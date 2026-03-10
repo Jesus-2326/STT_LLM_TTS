@@ -98,11 +98,11 @@ object AppModule {
 
     @Provides
     fun provideOpenAiCloudSttEngine(httpClient: OkHttpClient): OpenAiCloudSttEngine =
-        OpenAiCloudSttEngine(httpClient, apiKey = BuildConfig.OPENAI_API_KEY)
+        OpenAiCloudSttEngine(httpClient, apiKey = BuildConfig.OPENAI_API_KEY.trim())
 
     @Provides
     fun provideDeepgramCloudSttEngine(httpClient: OkHttpClient): DeepgramCloudSttEngine =
-        DeepgramCloudSttEngine(httpClient, apiKey = BuildConfig.DEEPGRAM_API_KEY)
+        DeepgramCloudSttEngine(httpClient, apiKey = BuildConfig.DEEPGRAM_API_KEY.trim())
 
     // ── LLM Retrofit API interfaces ──────────────────────────────────────────
 
@@ -120,7 +120,7 @@ object AppModule {
                     .addInterceptor { chain ->
                         chain.proceed(
                             chain.request().newBuilder()
-                                .header("Authorization", "Bearer ${BuildConfig.OPENAI_API_KEY}")
+                                .header("Authorization", "Bearer ${BuildConfig.OPENAI_API_KEY.trim()}")
                                 .build()
                         )
                     }
@@ -141,7 +141,7 @@ object AppModule {
                     .addInterceptor { chain ->
                         chain.proceed(
                             chain.request().newBuilder()
-                                .header("Authorization", "Bearer ${BuildConfig.DEEPSEEK_API_KEY}")
+                                .header("Authorization", "Bearer ${BuildConfig.DEEPSEEK_API_KEY.trim()}")
                                 .build()
                         )
                     }
@@ -179,7 +179,7 @@ object AppModule {
                     .addInterceptor { chain ->
                         chain.proceed(
                             chain.request().newBuilder()
-                                .header("Authorization", "Bearer ${BuildConfig.GROQ_API_KEY}")
+                                .header("Authorization", "Bearer ${BuildConfig.GROQ_API_KEY.trim()}")
                                 .build()
                         )
                     }
@@ -207,7 +207,7 @@ object AppModule {
     @Singleton
     @GeminiLlm
     fun provideGeminiLlmEngine(api: GeminiApi): LlmEngine =
-        GeminiLlmEngine(api, apiKey = BuildConfig.GEMINI_API_KEY)
+        GeminiLlmEngine(api, apiKey = BuildConfig.GEMINI_API_KEY.trim())
 
     @Provides
     @Singleton
@@ -225,13 +225,13 @@ object AppModule {
     @Provides
     @Singleton
     fun provideRealtimeEngine(base: OkHttpClient): RealtimeEngine =
-        OpenAiRealtimeEngine(base, apiKey = BuildConfig.OPENAI_API_KEY)
+        OpenAiRealtimeEngine(base, apiKey = BuildConfig.OPENAI_API_KEY.trim())
 
     // ── TTS Engines ──────────────────────────────────────────────────────────
 
     /**
      * Retrofit instance for the Google Cloud Text-to-Speech API.
-     * Auth is via a `?key=` query parameter added per-call inside [GoogleTtsEngine].
+     * Auth is via the `X-Goog-Api-Key` header added per-call inside [GoogleTtsEngine].
      */
     @Provides
     @Singleton
@@ -262,7 +262,7 @@ object AppModule {
     fun provideGoogleTtsEngine(
         api: GoogleTtsApi,
         @ApplicationContext context: Context,
-    ): TtsEngine = GoogleTtsEngine(api, BuildConfig.GOOGLE_CLOUD_API_KEY, context)
+    ): TtsEngine = GoogleTtsEngine(api, BuildConfig.GOOGLE_CLOUD_API_KEY.trim(), context)
 
     /**
      * Retrofit instance for Deepgram TTS (Aura).
@@ -278,7 +278,7 @@ object AppModule {
                     .addInterceptor { chain ->
                         chain.proceed(
                             chain.request().newBuilder()
-                                .header("Authorization", "Token ${BuildConfig.DEEPGRAM_API_KEY}")
+                                .header("Authorization", "Token ${BuildConfig.DEEPGRAM_API_KEY.trim()}")
                                 .build()
                         )
                     }
@@ -311,7 +311,7 @@ object AppModule {
                     .addInterceptor { chain ->
                         chain.proceed(
                             chain.request().newBuilder()
-                                .header("xi-api-key", BuildConfig.ELEVENLABS_API_KEY)
+                                .header("xi-api-key", BuildConfig.ELEVENLABS_API_KEY.trim())
                                 .build()
                         )
                     }
