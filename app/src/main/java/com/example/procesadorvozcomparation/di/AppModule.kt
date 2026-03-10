@@ -5,16 +5,24 @@ import com.example.procesadorvozcomparation.BuildConfig
 import com.example.procesadorvozcomparation.data.audio.AudioRecorder
 import com.example.procesadorvozcomparation.data.engines.llm.DeepSeekLlmEngine
 import com.example.procesadorvozcomparation.data.engines.llm.GeminiLlmEngine
+import com.example.procesadorvozcomparation.data.engines.llm.GroqLlmEngine
 import com.example.procesadorvozcomparation.data.engines.llm.OpenAiLlmEngine
 import com.example.procesadorvozcomparation.data.engines.realtime.OpenAiRealtimeEngine
 import com.example.procesadorvozcomparation.data.engines.stt.DeepgramCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.OpenAiCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.WhisperLocalSttEngine
+import com.example.procesadorvozcomparation.data.engines.tts.DeepgramTtsEngine
+import com.example.procesadorvozcomparation.data.engines.tts.ElevenLabsTtsEngine
+import com.example.procesadorvozcomparation.data.engines.tts.GoogleTtsEngine
 import com.example.procesadorvozcomparation.data.engines.tts.OpenAiTtsEngine
 import com.example.procesadorvozcomparation.data.network.llm.DeepSeekApi
 import com.example.procesadorvozcomparation.data.network.llm.GeminiApi
+import com.example.procesadorvozcomparation.data.network.llm.GroqApi
 import com.example.procesadorvozcomparation.data.network.llm.OpenAiApi
+import com.example.procesadorvozcomparation.data.network.tts.DeepgramTtsApi
+import com.example.procesadorvozcomparation.data.network.tts.ElevenLabsApi
+import com.example.procesadorvozcomparation.data.network.tts.GoogleTtsApi
 import com.example.procesadorvozcomparation.domain.engines.LlmEngine
 import com.example.procesadorvozcomparation.domain.engines.RealtimeEngine
 import com.example.procesadorvozcomparation.domain.engines.TtsEngine
@@ -157,6 +165,30 @@ object AppModule {
             .build()
             .create(GeminiApi::class.java)
 
+    /**
+     * Retrofit instance for Groq.
+     * Wire-compatible with OpenAI format; base URL points to Groq's OpenAI-compatible path.
+     */
+    @Provides
+    @Singleton
+    fun provideGroqApi(base: OkHttpClient): GroqApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.groq.com/openai/")
+            .client(
+                base.newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder()
+                                .header("Authorization", "Bearer ${BuildConfig.GROQ_API_KEY}")
+                                .build()
+                        )
+                    }
+                    .build()
+            )
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(GroqApi::class.java)
+
     // ── LLM Engines ──────────────────────────────────────────────────────────
 
     @Provides
@@ -177,6 +209,12 @@ object AppModule {
     fun provideGeminiLlmEngine(api: GeminiApi): LlmEngine =
         GeminiLlmEngine(api, apiKey = BuildConfig.GEMINI_API_KEY)
 
+    @Provides
+    @Singleton
+    @GroqLlm
+    fun provideGroqLlmEngine(api: GroqApi): LlmEngine =
+        GroqLlmEngine(api)
+
     // ── Realtime Engine ──────────────────────────────────────────────────────
 
     /**
@@ -192,13 +230,103 @@ object AppModule {
     // ── TTS Engines ──────────────────────────────────────────────────────────
 
     /**
+     * Retrofit instance for the Google Cloud Text-to-Speech API.
+     * Auth is via a `?key=` query parameter added per-call inside [GoogleTtsEngine].
+     */
+    @Provides
+    @Singleton
+    fun provideGoogleTtsApi(base: OkHttpClient): GoogleTtsApi =
+        Retrofit.Builder()
+            .baseUrl("https://texttospeech.googleapis.com/")
+            .client(base)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(GoogleTtsApi::class.java)
+
+    /**
      * OpenAI TTS engine reuses the same [OpenAiApi] Retrofit instance that
      * serves the LLM chat endpoint — same base URL and auth interceptor.
      */
     @Provides
     @Singleton
+    @OpenAiTts
     fun provideOpenAiTtsEngine(
         api: OpenAiApi,
         @ApplicationContext context: Context,
     ): TtsEngine = OpenAiTtsEngine(api, context)
+
+    /** Google Cloud TTS engine (es-ES-Journey-D voice). */
+    @Provides
+    @Singleton
+    @GoogleCloudTts
+    fun provideGoogleTtsEngine(
+        api: GoogleTtsApi,
+        @ApplicationContext context: Context,
+    ): TtsEngine = GoogleTtsEngine(api, BuildConfig.GOOGLE_CLOUD_API_KEY, context)
+
+    /**
+     * Retrofit instance for Deepgram TTS (Aura).
+     * Auth: Authorization: Token <key> — same DEEPGRAM_API_KEY as the STT engine.
+     */
+    @Provides
+    @Singleton
+    fun provideDeepgramTtsApi(base: OkHttpClient): DeepgramTtsApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.deepgram.com/")
+            .client(
+                base.newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder()
+                                .header("Authorization", "Token ${BuildConfig.DEEPGRAM_API_KEY}")
+                                .build()
+                        )
+                    }
+                    .build()
+            )
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(DeepgramTtsApi::class.java)
+
+    /** Deepgram Aura TTS engine (aura-asteria-en voice, raw audio stream). */
+    @Provides
+    @Singleton
+    @DeepgramTts
+    fun provideDeepgramTtsEngine(
+        api: DeepgramTtsApi,
+        @ApplicationContext context: Context,
+    ): TtsEngine = DeepgramTtsEngine(api, context)
+
+    /**
+     * Retrofit instance for ElevenLabs TTS.
+     * Auth: xi-api-key header.
+     */
+    @Provides
+    @Singleton
+    fun provideElevenLabsApi(base: OkHttpClient): ElevenLabsApi =
+        Retrofit.Builder()
+            .baseUrl("https://api.elevenlabs.io/")
+            .client(
+                base.newBuilder()
+                    .addInterceptor { chain ->
+                        chain.proceed(
+                            chain.request().newBuilder()
+                                .header("xi-api-key", BuildConfig.ELEVENLABS_API_KEY)
+                                .build()
+                        )
+                    }
+                    .build()
+            )
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(ElevenLabsApi::class.java)
+
+    /** ElevenLabs TTS engine (Bella voice, eleven_multilingual_v2, raw audio stream). */
+    @Provides
+    @Singleton
+    @ElevenLabsTts
+    fun provideElevenLabsTtsEngine(
+        api: ElevenLabsApi,
+        @ApplicationContext context: Context,
+    ): TtsEngine = ElevenLabsTtsEngine(api, context)
 }

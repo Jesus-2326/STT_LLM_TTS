@@ -1,5 +1,6 @@
 package com.example.procesadorvozcomparation.domain.engines
 
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -15,6 +16,12 @@ interface TtsEngine {
      * Transitions to `false` when the queue drains or [cancelAndClearQueue] is called.
      */
     val isQueueActive: StateFlow<Boolean>
+
+    /**
+     * Emits a human-readable error message whenever synthesis or playback fails.
+     * The ViewModel should collect this to update [TtsUiState.Error].
+     */
+    val errors: SharedFlow<String>
 
     /**
      * Adds [text] to the synthesis queue. Returns immediately.

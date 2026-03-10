@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import retrofit2.HttpException
 
 /**
  * LLM engine backed by the Google Gemini `streamGenerateContent` REST endpoint.
@@ -57,7 +58,14 @@ class GeminiLlmEngine(
             contents = contents,
         )
 
-        val responseBody = api.streamGenerateContent(apiKey = apiKey, request = request)
+        val responseBody = try {
+            api.streamGenerateContent(apiKey = apiKey, request = request)
+        } catch (e: HttpException) {
+            val errorBody = e.response()?.errorBody()?.string() ?: e.message()
+            val msg = "Gemini HTTP ${e.code()}: $errorBody"
+            Log.e(TAG, msg)
+            throw Exception(msg)
+        }
 
         responseBody.use { body ->
             val source = body.source()

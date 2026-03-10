@@ -12,11 +12,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import retrofit2.HttpException
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
@@ -48,6 +52,9 @@ class OpenAiTtsEngine(
 
     private val _isQueueActive = MutableStateFlow(false)
     override val isQueueActive: StateFlow<Boolean> = _isQueueActive.asStateFlow()
+
+    private val _errors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val errors: SharedFlow<String> = _errors.asSharedFlow()
 
     private var consumerJob: Job? = null
 
@@ -87,8 +94,15 @@ class OpenAiTtsEngine(
                 downloadAndPlay(text)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: HttpException) {
+                val body = e.response()?.errorBody()?.string() ?: e.message()
+                val msg = "OpenAI TTS ${e.code()}: $body"
+                Log.e(TAG, msg)
+                _errors.tryEmit(msg)
             } catch (e: Exception) {
-                Log.e(TAG, "TTS error for \"${text.take(40)}\"", e)
+                val msg = e.message ?: "OpenAI TTS unknown error"
+                Log.e(TAG, msg, e)
+                _errors.tryEmit(msg)
             } finally {
                 if (pendingCount.decrementAndGet() == 0) {
                     _isQueueActive.value = false

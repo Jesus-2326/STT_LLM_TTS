@@ -40,6 +40,12 @@ android {
             "\"${localProperties.getProperty("DEEPSEEK_API_KEY") ?: ""}\"")
         buildConfigField("String", "GEMINI_API_KEY",
             "\"${localProperties.getProperty("GEMINI_API_KEY") ?: ""}\"")
+        buildConfigField("String", "GOOGLE_CLOUD_API_KEY",
+            "\"${localProperties.getProperty("GOOGLE_CLOUD_API_KEY") ?: ""}\"")
+        buildConfigField("String", "GROQ_API_KEY",
+            "\"${localProperties.getProperty("GROQ_API_KEY") ?: ""}\"")
+        buildConfigField("String", "ELEVENLABS_API_KEY",
+            "\"${localProperties.getProperty("ELEVENLABS_API_KEY") ?: ""}\"")
 
         externalNativeBuild {
             cmake {

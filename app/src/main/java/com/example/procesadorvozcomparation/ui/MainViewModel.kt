@@ -8,8 +8,13 @@ import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngin
 import com.example.procesadorvozcomparation.data.engines.stt.OpenAiCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.WhisperLocalSttEngine
 import com.example.procesadorvozcomparation.di.DeepSeekLlm
+import com.example.procesadorvozcomparation.di.DeepgramTts
+import com.example.procesadorvozcomparation.di.ElevenLabsTts
 import com.example.procesadorvozcomparation.di.GeminiLlm
+import com.example.procesadorvozcomparation.di.GoogleCloudTts
+import com.example.procesadorvozcomparation.di.GroqLlm
 import com.example.procesadorvozcomparation.di.OpenAiLlm
+import com.example.procesadorvozcomparation.di.OpenAiTts
 import com.example.procesadorvozcomparation.di.WhisperBase
 import com.example.procesadorvozcomparation.di.WhisperTiny
 import com.example.procesadorvozcomparation.domain.engines.ChatTurn
@@ -29,6 +34,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
@@ -53,12 +60,16 @@ enum class LlmProvider(val label: String) {
     OPENAI("OpenAI GPT-4o mini"),
     DEEPSEEK("DeepSeek Chat"),
     GEMINI("Google Gemini 1.5 Flash"),
+    GROQ("Groq (Llama3 8B)"),
 }
 
 /** All supported TTS backends, shown in the TTS dropdown. */
 enum class TtsProvider(val label: String) {
     NONE("Disabled"),
     OPEN_AI("OpenAI TTS (Nova)"),
+    GOOGLE_CLOUD("Google Cloud TTS (Journey-D)"),
+    DEEPGRAM("Deepgram TTS (Thalia ES)"),
+    ELEVENLABS("ElevenLabs (Bella)"),
 }
 
 /** Top-level pipeline mode selector. */
@@ -89,8 +100,12 @@ class MainViewModel @Inject constructor(
     @OpenAiLlm   private val openAiLlm: LlmEngine,
     @DeepSeekLlm private val deepSeekLlm: LlmEngine,
     @GeminiLlm   private val geminiLlm: LlmEngine,
-    // TTS engine
-    private val ttsEngine: TtsEngine,
+    @GroqLlm     private val groqLlm: LlmEngine,
+    // TTS engines
+    @OpenAiTts      private val openAiTtsEngine: TtsEngine,
+    @GoogleCloudTts private val googleTtsEngine: TtsEngine,
+    @DeepgramTts    private val deepgramTtsEngine: TtsEngine,
+    @ElevenLabsTts  private val elevenLabsTtsEngine: TtsEngine,
     // Realtime engine
     private val realtimeEngine: RealtimeEngine,
 ) : ViewModel() {
@@ -159,10 +174,48 @@ class MainViewModel @Inject constructor(
                 }
             }
         }
-        // Mirror the TTS queue's active state into ttsUiState.
+        // Mirror the active TTS engine's queue state into ttsUiState.
+        // flatMapLatest re-subscribes whenever the selected TTS provider changes.
         viewModelScope.launch {
-            ttsEngine.isQueueActive.collect { active ->
+            _selectedTtsProvider.flatMapLatest { provider ->
+                when (provider) {
+                    TtsProvider.NONE         -> flowOf(false)
+                    TtsProvider.OPEN_AI      -> openAiTtsEngine.isQueueActive
+                    TtsProvider.GOOGLE_CLOUD -> googleTtsEngine.isQueueActive
+                    TtsProvider.DEEPGRAM     -> deepgramTtsEngine.isQueueActive
+                    TtsProvider.ELEVENLABS   -> elevenLabsTtsEngine.isQueueActive
+                }
+            }.collect { active ->
                 _ttsUiState.value = if (active) TtsUiState.Playing else TtsUiState.Idle
+            }
+        }
+        // Surface TTS synthesis/playback errors to the UI.
+        viewModelScope.launch {
+            openAiTtsEngine.errors.collect { error ->
+                if (_selectedTtsProvider.value == TtsProvider.OPEN_AI) {
+                    _ttsUiState.value = TtsUiState.Error(error)
+                }
+            }
+        }
+        viewModelScope.launch {
+            googleTtsEngine.errors.collect { error ->
+                if (_selectedTtsProvider.value == TtsProvider.GOOGLE_CLOUD) {
+                    _ttsUiState.value = TtsUiState.Error(error)
+                }
+            }
+        }
+        viewModelScope.launch {
+            deepgramTtsEngine.errors.collect { error ->
+                if (_selectedTtsProvider.value == TtsProvider.DEEPGRAM) {
+                    _ttsUiState.value = TtsUiState.Error(error)
+                }
+            }
+        }
+        viewModelScope.launch {
+            elevenLabsTtsEngine.errors.collect { error ->
+                if (_selectedTtsProvider.value == TtsProvider.ELEVENLABS) {
+                    _ttsUiState.value = TtsUiState.Error(error)
+                }
             }
         }
     }
@@ -170,7 +223,10 @@ class MainViewModel @Inject constructor(
     override fun onCleared() {
         super.onCleared()
         realtimeEngine.disconnect()
-        ttsEngine.cancelAndClearQueue()
+        openAiTtsEngine.cancelAndClearQueue()
+        googleTtsEngine.cancelAndClearQueue()
+        deepgramTtsEngine.cancelAndClearQueue()
+        elevenLabsTtsEngine.cancelAndClearQueue()
     }
 
     // ── Public API ───────────────────────────────────────────────────────────
@@ -203,7 +259,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun selectTtsProvider(provider: TtsProvider) {
-        ttsEngine.cancelAndClearQueue()
+        activeTtsEngine()?.cancelAndClearQueue()
         _selectedTtsProvider.value = provider
     }
 
@@ -239,7 +295,7 @@ class MainViewModel @Inject constructor(
         llmJob?.cancel()
         llmJob = null
         _llmUiState.value = LlmUiState.Idle
-        ttsEngine.cancelAndClearQueue()
+        activeTtsEngine()?.cancelAndClearQueue()
         isRecordingFlow.value = true
 
         recognitionJob = viewModelScope.launch {
@@ -283,12 +339,21 @@ class MainViewModel @Inject constructor(
         llmJob?.cancel()
         llmJob = null
         chatHistory.clear()
-        ttsEngine.cancelAndClearQueue()
+        activeTtsEngine()?.cancelAndClearQueue()
         _uiState.value = MainUiState.Idle
         _llmUiState.value = LlmUiState.Idle
     }
 
     // ── Private helpers ──────────────────────────────────────────────────────
+
+    /** Returns the currently-selected [TtsEngine], or null when TTS is disabled. */
+    private fun activeTtsEngine(): TtsEngine? = when (_selectedTtsProvider.value) {
+        TtsProvider.NONE         -> null
+        TtsProvider.OPEN_AI      -> openAiTtsEngine
+        TtsProvider.GOOGLE_CLOUD -> googleTtsEngine
+        TtsProvider.DEEPGRAM     -> deepgramTtsEngine
+        TtsProvider.ELEVENLABS   -> elevenLabsTtsEngine
+    }
 
     private fun activeSttEngine(provider: SttProvider): SttEngine = when (provider) {
         SttProvider.GOOGLE             -> googleStt
@@ -302,6 +367,7 @@ class MainViewModel @Inject constructor(
         LlmProvider.OPENAI    -> openAiLlm
         LlmProvider.DEEPSEEK  -> deepSeekLlm
         LlmProvider.GEMINI    -> geminiLlm
+        LlmProvider.GROQ      -> groqLlm
         LlmProvider.NONE      -> error("callLlm must not be called when provider is NONE")
     }
 
@@ -342,16 +408,16 @@ class MainViewModel @Inject constructor(
                         if (endsWithSentenceBoundary(accumulator.toString())) {
                             val sentence = accumulator.toString().trim()
                             accumulator.clear()
-                            if (sentence.isNotBlank() && _selectedTtsProvider.value != TtsProvider.NONE) {
-                                ttsEngine.enqueue(sentence)
+                            if (sentence.isNotBlank()) {
+                                activeTtsEngine()?.enqueue(sentence)
                             }
                         }
                     }
 
                 // Flush any text that didn't end with a sentence boundary.
                 val remaining = accumulator.toString().trim()
-                if (remaining.isNotBlank() && _selectedTtsProvider.value != TtsProvider.NONE) {
-                    ttsEngine.enqueue(remaining)
+                if (remaining.isNotBlank()) {
+                    activeTtsEngine()?.enqueue(remaining)
                 }
 
                 val fullText = fullTextBuilder.toString()
@@ -372,7 +438,7 @@ class MainViewModel @Inject constructor(
      */
     private fun endsWithSentenceBoundary(text: String): Boolean {
         val trimmed = text.trimEnd()
-        if (trimmed.length < 15) return false
+        if (trimmed.length < 10) return false
         return trimmed.last() in setOf('.', '?', '!', '\n')
     }
 

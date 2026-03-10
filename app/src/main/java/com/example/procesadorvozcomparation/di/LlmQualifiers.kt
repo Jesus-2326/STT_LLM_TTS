@@ -16,3 +16,8 @@ annotation class DeepSeekLlm
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class GeminiLlm
+
+/** Qualifier for the Groq LLM engine. */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class GroqLlm
