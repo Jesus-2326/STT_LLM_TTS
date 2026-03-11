@@ -50,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.procesadorvozcomparation.domain.engines.LlmPersona
+import com.example.sdk_voz.domain.engines.LlmPersona
 
 @Composable
 fun MainScreen(viewModel: MainViewModel = hiltViewModel()) {

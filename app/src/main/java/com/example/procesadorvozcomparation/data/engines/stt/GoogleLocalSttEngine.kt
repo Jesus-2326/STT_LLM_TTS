@@ -9,8 +9,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
-import com.example.procesadorvozcomparation.domain.engines.SttEngine
-import com.example.procesadorvozcomparation.domain.engines.SttResult
+import com.example.sdk_voz.domain.engines.SttEngine
+import com.example.sdk_voz.domain.engines.SttResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow

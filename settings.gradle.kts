@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "ProcesadorVozComparation"
 include(":app")
- 
+include(":sdk-voz")
