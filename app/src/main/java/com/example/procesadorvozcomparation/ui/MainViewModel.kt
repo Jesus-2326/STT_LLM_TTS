@@ -1,32 +1,40 @@
 package com.example.procesadorvozcomparation.ui
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.sdk_voz.data.audio.AudioRecorder
-import com.example.sdk_voz.data.engines.stt.DeepgramCloudSttEngine
+import com.example.procesadorvozcomparation.BuildConfig
 import com.example.procesadorvozcomparation.data.engines.stt.GoogleLocalSttEngine
-import com.example.sdk_voz.data.engines.stt.OpenAiCloudSttEngine
 import com.example.procesadorvozcomparation.data.engines.stt.WhisperLocalSttEngine
-import com.example.procesadorvozcomparation.di.DeepSeekLlm
-import com.example.procesadorvozcomparation.di.DeepgramTts
-import com.example.procesadorvozcomparation.di.ElevenLabsTts
-import com.example.procesadorvozcomparation.di.GeminiLlm
-import com.example.procesadorvozcomparation.di.GoogleCloudTts
-import com.example.procesadorvozcomparation.di.GroqLlm
-import com.example.procesadorvozcomparation.di.OpenAiLlm
-import com.example.procesadorvozcomparation.di.OpenAiTts
-import com.example.procesadorvozcomparation.di.WhisperBase
-import com.example.procesadorvozcomparation.di.WhisperTiny
+import com.example.sdk_voz.ProcesadorVozCore
+import com.example.sdk_voz.data.audio.AudioRecorder
+import com.example.sdk_voz.data.engines.llm.DeepSeekLlmEngine
+import com.example.sdk_voz.data.engines.llm.GeminiLlmEngine
+import com.example.sdk_voz.data.engines.llm.GroqLlmEngine
+import com.example.sdk_voz.data.engines.llm.OpenAiLlmEngine
+import com.example.sdk_voz.data.engines.stt.DeepgramCloudSttEngine
+import com.example.sdk_voz.data.engines.stt.OpenAiCloudSttEngine
+import com.example.sdk_voz.data.engines.tts.DeepgramTtsEngine
+import com.example.sdk_voz.data.engines.tts.ElevenLabsTtsEngine
+import com.example.sdk_voz.data.engines.tts.GoogleTtsEngine
+import com.example.sdk_voz.data.engines.tts.OpenAiTtsEngine
+import com.example.sdk_voz.data.network.llm.DeepSeekApi
+import com.example.sdk_voz.data.network.llm.GeminiApi
+import com.example.sdk_voz.data.network.llm.GroqApi
+import com.example.sdk_voz.data.network.llm.OpenAiApi
+import com.example.sdk_voz.data.network.tts.DeepgramTtsApi
+import com.example.sdk_voz.data.network.tts.ElevenLabsApi
+import com.example.sdk_voz.data.network.tts.GoogleTtsApi
 import com.example.sdk_voz.domain.engines.ChatTurn
 import com.example.sdk_voz.domain.engines.LlmEngine
 import com.example.sdk_voz.domain.engines.LlmPersona
 import com.example.sdk_voz.domain.engines.RealtimeConnectionState
 import com.example.sdk_voz.domain.engines.RealtimeEngine
 import com.example.sdk_voz.domain.engines.SttEngine
-import com.example.sdk_voz.domain.engines.SttResult
 import com.example.sdk_voz.domain.engines.TtsEngine
 import com.example.sdk_voz.domain.engines.buildSystemPrompt
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -35,10 +43,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import javax.inject.Inject
 
 // ---------------------------------------------------------------------------
@@ -87,43 +95,42 @@ enum class RealtimeProvider(val label: String) {
 // ViewModel
 // ---------------------------------------------------------------------------
 
+/**
+ * Orchestrates the voice pipeline as a clean consumer of the sdk-voz library.
+ *
+ * Rather than managing 15 individual engine instances directly, this ViewModel
+ * holds a single [ProcesadorVozCore] facade ([asistente]) and delegates all
+ * voice pipeline work through its three operations:
+ *   - [ProcesadorVozCore.escucharYProcesar] — STT
+ *   - [ProcesadorVozCore.pensar]             — LLM
+ *   - [ProcesadorVozCore.hablar]             — TTS
+ *
+ * When the user changes a dropdown, [updateAsistenteConfig] re-instantiates
+ * [asistente] with a fresh set of engines matching the new selection. Hilt
+ * provides only the shared infrastructure (OkHttpClient, Retrofit API clients);
+ * the ViewModel assembles the concrete engine objects itself.
+ */
 @HiltViewModel
 class MainViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val audioRecorder: AudioRecorder,
-    // STT engines
-    private val googleStt: GoogleLocalSttEngine,
-    @WhisperTiny private val whisperTiny: WhisperLocalSttEngine,
-    @WhisperBase  private val whisperBase: WhisperLocalSttEngine,
-    private val openAiStt: OpenAiCloudSttEngine,
-    private val deepgramStt: DeepgramCloudSttEngine,
-    // LLM engines
-    @OpenAiLlm   private val openAiLlm: LlmEngine,
-    @DeepSeekLlm private val deepSeekLlm: LlmEngine,
-    @GeminiLlm   private val geminiLlm: LlmEngine,
-    @GroqLlm     private val groqLlm: LlmEngine,
-    // TTS engines
-    @OpenAiTts      private val openAiTtsEngine: TtsEngine,
-    @GoogleCloudTts private val googleTtsEngine: TtsEngine,
-    @DeepgramTts    private val deepgramTtsEngine: TtsEngine,
-    @ElevenLabsTts  private val elevenLabsTtsEngine: TtsEngine,
-    // Realtime engine
+    private val httpClient: OkHttpClient,
+    // Pre-built Retrofit API clients (expensive singleton instances from AppModule)
+    private val openAiApi: OpenAiApi,
+    private val deepSeekApi: DeepSeekApi,
+    private val geminiApi: GeminiApi,
+    private val groqApi: GroqApi,
+    private val googleTtsApi: GoogleTtsApi,
+    private val deepgramTtsApi: DeepgramTtsApi,
+    private val elevenLabsApi: ElevenLabsApi,
+    // Realtime engine is still a direct dependency — it lives outside ProcesadorVozCore
     private val realtimeEngine: RealtimeEngine,
 ) : ViewModel() {
 
-    // ── STT state ────────────────────────────────────────────────────────────
-    // All MutableStateFlow properties MUST be declared before init {} so they
-    // are non-null when the initial collection emission fires.
+    // ── Selection state ───────────────────────────────────────────────────────
 
     private val _selectedProvider = MutableStateFlow(SttProvider.GOOGLE)
     val selectedProvider: StateFlow<SttProvider> = _selectedProvider.asStateFlow()
-
-    private val _uiState = MutableStateFlow<MainUiState>(MainUiState.Idle)
-    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
-
-    private var recognitionJob: Job? = null
-    private val isRecordingFlow = MutableStateFlow(false)
-
-    // ── LLM state ────────────────────────────────────────────────────────────
 
     private val _selectedLlmProvider = MutableStateFlow(LlmProvider.NONE)
     val selectedLlmProvider: StateFlow<LlmProvider> = _selectedLlmProvider.asStateFlow()
@@ -131,23 +138,8 @@ class MainViewModel @Inject constructor(
     private val _selectedPersona = MutableStateFlow(LlmPersona.DIRECT_ASSISTANT)
     val selectedPersona: StateFlow<LlmPersona> = _selectedPersona.asStateFlow()
 
-    private val _llmUiState = MutableStateFlow<LlmUiState>(LlmUiState.Idle)
-    val llmUiState: StateFlow<LlmUiState> = _llmUiState.asStateFlow()
-
-    private var llmJob: Job? = null
-
-    /** Ordered conversation turns; cleared on persona/provider change and reset. */
-    private val chatHistory = mutableListOf<ChatTurn>()
-
-    // ── TTS state ─────────────────────────────────────────────────────────────
-
     private val _selectedTtsProvider = MutableStateFlow(TtsProvider.NONE)
     val selectedTtsProvider: StateFlow<TtsProvider> = _selectedTtsProvider.asStateFlow()
-
-    private val _ttsUiState = MutableStateFlow<TtsUiState>(TtsUiState.Idle)
-    val ttsUiState: StateFlow<TtsUiState> = _ttsUiState.asStateFlow()
-
-    // ── App mode + Realtime state ──────────────────────────────────────────────
 
     private val _appMode = MutableStateFlow(AppMode.MODULAR)
     val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
@@ -156,116 +148,118 @@ class MainViewModel @Inject constructor(
     val selectedRealtimeProvider: StateFlow<RealtimeProvider> =
         _selectedRealtimeProvider.asStateFlow()
 
+    // ── UI state ──────────────────────────────────────────────────────────────
+
+    private val _uiState = MutableStateFlow<MainUiState>(MainUiState.Idle)
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private val _llmUiState = MutableStateFlow<LlmUiState>(LlmUiState.Idle)
+    val llmUiState: StateFlow<LlmUiState> = _llmUiState.asStateFlow()
+
+    private val _ttsUiState = MutableStateFlow<TtsUiState>(TtsUiState.Idle)
+    val ttsUiState: StateFlow<TtsUiState> = _ttsUiState.asStateFlow()
+
     private val _realtimeUiState = MutableStateFlow<RealtimeUiState>(RealtimeUiState.Idle)
     val realtimeUiState: StateFlow<RealtimeUiState> = _realtimeUiState.asStateFlow()
 
-    // ── Observers ─────────────────────────────────────────────────────────────
+    // ── The Facade ────────────────────────────────────────────────────────────
+
+    /**
+     * The single ProcesadorVozCore instance the UI interacts with.
+     *
+     * Exposed as a StateFlow so the TTS state collectors in [init] can switch
+     * to the new facade's observables whenever [updateAsistenteConfig] replaces it.
+     * The app module never accesses [_asistente] directly — it always goes through
+     * [escucharYProcesar], [pensar], and [hablar] via the public API below.
+     */
+    private val _asistente = MutableStateFlow(
+        // Placeholder satisfying the non-null StateFlow requirement.
+        // Replaced immediately by updateAsistenteConfig() in init{}.
+        ProcesadorVozCore(sttEngine = GoogleLocalSttEngine(context))
+    )
+
+    // ── Engine caches ─────────────────────────────────────────────────────────
+    // Local STT engines load native model files from assets — expensive to build.
+    // TTS engines hold an audio track and a coroutine-based queue — expensive to restart.
+    // Both are cached so selecting the same provider twice reuses the existing instance.
+    // Cloud STT and LLM engines are cheap wrappers; they are rebuilt on each config change.
+
+    private val sttEngineCache = mutableMapOf<SttProvider, SttEngine>()
+    private val ttsEngineCache = mutableMapOf<TtsProvider, TtsEngine>()
+
+    // ── In-flight jobs ────────────────────────────────────────────────────────
+
+    private var recognitionJob: Job? = null
+    private var llmJob: Job? = null
+    private val isRecordingFlow = MutableStateFlow(false)
+    private val chatHistory = mutableListOf<ChatTurn>()
+
+    // ── Initialisation ────────────────────────────────────────────────────────
 
     init {
-        // Mirror the realtime engine's connection state into realtimeUiState so the
-        // UI never has to import the domain-level RealtimeConnectionState directly.
+        // Mirror the realtime engine's connection state.
         viewModelScope.launch {
             realtimeEngine.connectionState.collect { state ->
                 _realtimeUiState.value = when (state) {
-                    RealtimeConnectionState.Idle        -> RealtimeUiState.Idle
-                    RealtimeConnectionState.Connecting  -> RealtimeUiState.Connecting
-                    RealtimeConnectionState.Connected   -> RealtimeUiState.Connected
-                    is RealtimeConnectionState.Error    -> RealtimeUiState.Error(state.message)
+                    RealtimeConnectionState.Idle       -> RealtimeUiState.Idle
+                    RealtimeConnectionState.Connecting -> RealtimeUiState.Connecting
+                    RealtimeConnectionState.Connected  -> RealtimeUiState.Connected
+                    is RealtimeConnectionState.Error   -> RealtimeUiState.Error(state.message)
                 }
             }
         }
-        // Mirror the active TTS engine's queue state into ttsUiState.
-        // flatMapLatest re-subscribes whenever the selected TTS provider changes.
+
+        // Whenever asistente is replaced, re-subscribe to the new facade's TTS state.
+        // flatMapLatest automatically cancels the previous inner collection.
         viewModelScope.launch {
-            _selectedTtsProvider.flatMapLatest { provider ->
-                when (provider) {
-                    TtsProvider.NONE         -> flowOf(false)
-                    TtsProvider.OPEN_AI      -> openAiTtsEngine.isQueueActive
-                    TtsProvider.GOOGLE_CLOUD -> googleTtsEngine.isQueueActive
-                    TtsProvider.DEEPGRAM     -> deepgramTtsEngine.isQueueActive
-                    TtsProvider.ELEVENLABS   -> elevenLabsTtsEngine.isQueueActive
+            _asistente.flatMapLatest { it.isHablando }
+                .collect { active ->
+                    _ttsUiState.value = if (active) TtsUiState.Playing else TtsUiState.Idle
                 }
-            }.collect { active ->
-                _ttsUiState.value = if (active) TtsUiState.Playing else TtsUiState.Idle
-            }
         }
-        // Surface TTS synthesis/playback errors to the UI.
+
+        // Surface TTS errors from whichever facade is currently active.
         viewModelScope.launch {
-            openAiTtsEngine.errors.collect { error ->
-                if (_selectedTtsProvider.value == TtsProvider.OPEN_AI) {
-                    _ttsUiState.value = TtsUiState.Error(error)
-                }
-            }
+            _asistente.flatMapLatest { it.erroresTts }
+                .collect { error -> _ttsUiState.value = TtsUiState.Error(error) }
         }
-        viewModelScope.launch {
-            googleTtsEngine.errors.collect { error ->
-                if (_selectedTtsProvider.value == TtsProvider.GOOGLE_CLOUD) {
-                    _ttsUiState.value = TtsUiState.Error(error)
-                }
-            }
-        }
-        viewModelScope.launch {
-            deepgramTtsEngine.errors.collect { error ->
-                if (_selectedTtsProvider.value == TtsProvider.DEEPGRAM) {
-                    _ttsUiState.value = TtsUiState.Error(error)
-                }
-            }
-        }
-        viewModelScope.launch {
-            elevenLabsTtsEngine.errors.collect { error ->
-                if (_selectedTtsProvider.value == TtsProvider.ELEVENLABS) {
-                    _ttsUiState.value = TtsUiState.Error(error)
-                }
-            }
-        }
+
+        // Build the first real facade using the default dropdown selections.
+        updateAsistenteConfig()
     }
 
     override fun onCleared() {
         super.onCleared()
         realtimeEngine.disconnect()
-        openAiTtsEngine.cancelAndClearQueue()
-        googleTtsEngine.cancelAndClearQueue()
-        deepgramTtsEngine.cancelAndClearQueue()
-        elevenLabsTtsEngine.cancelAndClearQueue()
+        // Cancel every cached TTS engine so audio tracks are released immediately.
+        ttsEngineCache.values.forEach { it.cancelAndClearQueue() }
     }
 
-    // ── Public API ───────────────────────────────────────────────────────────
+    // ── Public API — dropdown selection ───────────────────────────────────────
 
     fun selectProvider(provider: SttProvider) {
-        isRecordingFlow.value = false
-        recognitionJob?.cancel()
-        recognitionJob = null
-        llmJob?.cancel()
-        llmJob = null
         _selectedProvider.value = provider
-        _uiState.value = MainUiState.Idle
-        _llmUiState.value = LlmUiState.Idle
+        updateAsistenteConfig()
     }
 
     fun selectLlmProvider(provider: LlmProvider) {
-        llmJob?.cancel()
-        llmJob = null
-        chatHistory.clear()
         _selectedLlmProvider.value = provider
-        _llmUiState.value = LlmUiState.Idle
+        updateAsistenteConfig()
     }
 
     fun selectPersona(persona: LlmPersona) {
-        llmJob?.cancel()
-        llmJob = null
-        chatHistory.clear()
         _selectedPersona.value = persona
+        chatHistory.clear()
         _llmUiState.value = LlmUiState.Idle
     }
 
     fun selectTtsProvider(provider: TtsProvider) {
-        activeTtsEngine()?.cancelAndClearQueue()
         _selectedTtsProvider.value = provider
+        updateAsistenteConfig()
     }
 
     fun selectAppMode(mode: AppMode) {
         if (mode == _appMode.value) return
-        // Clean up whichever side we're leaving.
         if (_appMode.value == AppMode.MODULAR) {
             isRecordingFlow.value = false
             recognitionJob?.cancel(); recognitionJob = null
@@ -281,42 +275,41 @@ class MainViewModel @Inject constructor(
         _selectedRealtimeProvider.value = provider
     }
 
-    fun startRealtimeSession() {
-        realtimeEngine.connect()
-    }
+    // ── Public API — realtime session ─────────────────────────────────────────
 
-    fun stopRealtimeSession() {
-        realtimeEngine.disconnect()
-    }
+    fun startRealtimeSession() { realtimeEngine.connect() }
+    fun stopRealtimeSession()  { realtimeEngine.disconnect() }
+
+    // ── Public API — recording ────────────────────────────────────────────────
 
     fun startRecording() {
         if (_uiState.value is MainUiState.Recording) return
         recognitionJob?.cancel()
-        llmJob?.cancel()
-        llmJob = null
+        llmJob?.cancel(); llmJob = null
         _llmUiState.value = LlmUiState.Idle
-        activeTtsEngine()?.cancelAndClearQueue()
+
+        // Ask the current asistente to stop speaking before we open the mic.
+        _asistente.value.callar()
         isRecordingFlow.value = true
 
         recognitionJob = viewModelScope.launch {
             _uiState.value = MainUiState.Recording
-            val provider = _selectedProvider.value
             try {
-                activeSttEngine(provider)
-                    .transcribe(audioStreamFor(provider))
-                    .collect { result ->
-                        when (result) {
-                            is SttResult.Partial -> _uiState.value = MainUiState.Transcribing(result.text)
-                            is SttResult.Final   -> {
-                                _uiState.value = MainUiState.Result(result.text, result.latencyMs)
-                                // Auto-pipe the transcription into the active LLM engine.
-                                if (_selectedLlmProvider.value != LlmProvider.NONE) {
-                                    callLlm(result.text)
-                                }
-                            }
-                            is SttResult.Error   -> _uiState.value = MainUiState.Error(result.message)
-                        }
-                    }
+                val startMs = System.currentTimeMillis()
+
+                // Single call into the SDK facade — no engine routing in the ViewModel.
+                val transcript = _asistente.value.escucharYProcesar(
+                    audioStream = audioStreamFor(_selectedProvider.value)
+                )
+
+                _uiState.value = MainUiState.Result(
+                    text      = transcript,
+                    latencyMs = System.currentTimeMillis() - startMs,
+                )
+
+                if (transcript.isNotBlank() && _selectedLlmProvider.value != LlmProvider.NONE) {
+                    callLlm(transcript)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -334,96 +327,132 @@ class MainViewModel @Inject constructor(
 
     fun reset() {
         isRecordingFlow.value = false
-        recognitionJob?.cancel()
-        recognitionJob = null
-        llmJob?.cancel()
-        llmJob = null
+        recognitionJob?.cancel(); recognitionJob = null
+        llmJob?.cancel();         llmJob         = null
         chatHistory.clear()
-        activeTtsEngine()?.cancelAndClearQueue()
-        _uiState.value = MainUiState.Idle
+        _asistente.value.callar()
+        _uiState.value    = MainUiState.Idle
         _llmUiState.value = LlmUiState.Idle
     }
 
-    // ── Private helpers ──────────────────────────────────────────────────────
-
-    /** Returns the currently-selected [TtsEngine], or null when TTS is disabled. */
-    private fun activeTtsEngine(): TtsEngine? = when (_selectedTtsProvider.value) {
-        TtsProvider.NONE         -> null
-        TtsProvider.OPEN_AI      -> openAiTtsEngine
-        TtsProvider.GOOGLE_CLOUD -> googleTtsEngine
-        TtsProvider.DEEPGRAM     -> deepgramTtsEngine
-        TtsProvider.ELEVENLABS   -> elevenLabsTtsEngine
-    }
-
-    private fun activeSttEngine(provider: SttProvider): SttEngine = when (provider) {
-        SttProvider.GOOGLE             -> googleStt
-        SttProvider.WHISPER_LOCAL_TINY -> whisperTiny
-        SttProvider.WHISPER_LOCAL_BASE -> whisperBase
-        SttProvider.OPENAI_CLOUD       -> openAiStt
-        SttProvider.DEEPGRAM           -> deepgramStt
-    }
-
-    private fun activeLlmEngine(): LlmEngine = when (_selectedLlmProvider.value) {
-        LlmProvider.OPENAI    -> openAiLlm
-        LlmProvider.DEEPSEEK  -> deepSeekLlm
-        LlmProvider.GEMINI    -> geminiLlm
-        LlmProvider.GROQ      -> groqLlm
-        LlmProvider.NONE      -> error("callLlm must not be called when provider is NONE")
-    }
-
-    private fun audioStreamFor(provider: SttProvider): Flow<ShortArray> =
-        if (provider == SttProvider.GOOGLE) {
-            emptyFlow()
-        } else {
-            audioRecorder.startRecording()
-                .takeWhile { isRecordingFlow.value }
-                .map { bytes -> bytes.toPcmShortArray() }
-        }
+    // ── Core config update ────────────────────────────────────────────────────
 
     /**
-     * Launches the LLM call in a dedicated coroutine. Tokens are streamed from the
-     * engine and accumulated in [accumulator]. Each time a sentence boundary is
-     * detected the sentence is flushed to the TTS queue so playback starts before
-     * the full response is ready. Any remaining text is enqueued after the flow
-     * completes. Chat history is updated only on a fully successful exchange.
+     * Rebuilds [ProcesadorVozCore] using the currently selected providers.
+     *
+     * Called automatically by every [selectProvider], [selectLlmProvider], and
+     * [selectTtsProvider] invocation, and once during [init]. Any in-flight STT
+     * or LLM job is cancelled first; the previous TTS engine is silenced via
+     * [ProcesadorVozCore.callar] before the new facade takes over.
+     */
+    private fun updateAsistenteConfig() {
+        // Silence the outgoing facade before replacing it.
+        _asistente.value.callar()
+        recognitionJob?.cancel(); recognitionJob = null
+        llmJob?.cancel();         llmJob         = null
+        chatHistory.clear()
+
+        _asistente.value = ProcesadorVozCore(
+            sttEngine = buildSttEngine(_selectedProvider.value),
+            llmEngine = buildLlmEngine(_selectedLlmProvider.value),
+            ttsEngine = buildTtsEngine(_selectedTtsProvider.value),
+        )
+
+        _uiState.value    = MainUiState.Idle
+        _llmUiState.value = LlmUiState.Idle
+    }
+
+    // ── Engine factory helpers ────────────────────────────────────────────────
+
+    /**
+     * Returns the [SttEngine] for [provider], using the cache for expensive
+     * local engines (Whisper loads a GGML model from assets on first use).
+     * Cloud engines are cheap wrappers and are recreated on each call.
+     */
+    private fun buildSttEngine(provider: SttProvider): SttEngine = when (provider) {
+        SttProvider.GOOGLE ->
+            sttEngineCache.getOrPut(provider) { GoogleLocalSttEngine(context) }
+
+        SttProvider.WHISPER_LOCAL_TINY ->
+            sttEngineCache.getOrPut(provider) { WhisperLocalSttEngine(context, "ggml-tiny.bin") }
+
+        SttProvider.WHISPER_LOCAL_BASE ->
+            sttEngineCache.getOrPut(provider) { WhisperLocalSttEngine(context, "ggml-base.bin") }
+
+        SttProvider.OPENAI_CLOUD ->
+            OpenAiCloudSttEngine(httpClient, apiKey = BuildConfig.OPENAI_API_KEY.trim())
+
+        SttProvider.DEEPGRAM ->
+            DeepgramCloudSttEngine(httpClient, apiKey = BuildConfig.DEEPGRAM_API_KEY.trim())
+    }
+
+    /**
+     * Returns the [LlmEngine] for [provider], or `null` when [LlmProvider.NONE]
+     * is selected. [ProcesadorVozCore.pensar] will return [emptyFlow] for null.
+     * LLM engines are stateless HTTP wrappers — they are recreated on each call.
+     */
+    private fun buildLlmEngine(provider: LlmProvider): LlmEngine? = when (provider) {
+        LlmProvider.NONE     -> null
+        LlmProvider.OPENAI   -> OpenAiLlmEngine(openAiApi)
+        LlmProvider.DEEPSEEK -> DeepSeekLlmEngine(deepSeekApi)
+        LlmProvider.GEMINI   -> GeminiLlmEngine(geminiApi, apiKey = BuildConfig.GEMINI_API_KEY.trim())
+        LlmProvider.GROQ     -> GroqLlmEngine(groqApi)
+    }
+
+    /**
+     * Returns the [TtsEngine] for [provider], or `null` when [TtsProvider.NONE]
+     * is selected. TTS engines hold an audio track and internal coroutine queue;
+     * they are cached so the audio infrastructure is not restarted on re-selection.
+     */
+    private fun buildTtsEngine(provider: TtsProvider): TtsEngine? = when (provider) {
+        TtsProvider.NONE         -> null
+        TtsProvider.OPEN_AI      -> ttsEngineCache.getOrPut(provider) { OpenAiTtsEngine(openAiApi, context) }
+        TtsProvider.GOOGLE_CLOUD -> ttsEngineCache.getOrPut(provider) { GoogleTtsEngine(googleTtsApi, BuildConfig.GOOGLE_CLOUD_API_KEY.trim(), context) }
+        TtsProvider.DEEPGRAM     -> ttsEngineCache.getOrPut(provider) { DeepgramTtsEngine(deepgramTtsApi, context) }
+        TtsProvider.ELEVENLABS   -> ttsEngineCache.getOrPut(provider) { ElevenLabsTtsEngine(elevenLabsApi, context) }
+    }
+
+    // ── LLM streaming with sentence-buffered TTS ──────────────────────────────
+
+    /**
+     * Collects the LLM token stream via [ProcesadorVozCore.pensar] and flushes
+     * complete sentences to [ProcesadorVozCore.hablar] as they arrive, so TTS
+     * playback can start before the full response is ready.
      */
     private fun callLlm(userMessage: String) {
-        val systemPrompt = buildSystemPrompt(_selectedPersona.value)
-        val historySnapshot = chatHistory.toList()
-        val accumulator = StringBuilder()
+        val systemPrompt    = buildSystemPrompt(_selectedPersona.value)
+        val accumulator     = StringBuilder()
         val fullTextBuilder = StringBuilder()
-        val startTime = System.currentTimeMillis()
+        val startTime       = System.currentTimeMillis()
 
         llmJob = viewModelScope.launch {
             _llmUiState.value = LlmUiState.Thinking
             try {
-                activeLlmEngine()
-                    .sendMessage(systemPrompt, historySnapshot, userMessage)
-                    .collect { token ->
-                        accumulator.append(token)
-                        fullTextBuilder.append(token)
-                        // Update live text display as tokens arrive.
-                        _llmUiState.value = LlmUiState.Response(fullTextBuilder.toString(), 0L)
-                        // Flush complete sentences to TTS immediately.
-                        if (endsWithSentenceBoundary(accumulator.toString())) {
-                            val sentence = accumulator.toString().trim()
-                            accumulator.clear()
-                            if (sentence.isNotBlank()) {
-                                activeTtsEngine()?.enqueue(sentence)
-                            }
+                _asistente.value.pensar(userMessage, systemPrompt).collect { token ->
+                    accumulator.append(token)
+                    fullTextBuilder.append(token)
+                    _llmUiState.value = LlmUiState.Response(fullTextBuilder.toString(), 0L)
+
+                    if (endsWithSentenceBoundary(accumulator.toString())) {
+                        val sentence = accumulator.toString().trim()
+                        accumulator.clear()
+                        if (sentence.isNotBlank()) {
+                            _asistente.value.hablar(sentence)
                         }
                     }
+                }
 
-                // Flush any text that didn't end with a sentence boundary.
+                // Flush any tail fragment that didn't end with a sentence boundary.
                 val remaining = accumulator.toString().trim()
                 if (remaining.isNotBlank()) {
-                    activeTtsEngine()?.enqueue(remaining)
+                    _asistente.value.hablar(remaining)
                 }
 
                 val fullText = fullTextBuilder.toString()
                 _llmUiState.value = LlmUiState.Response(fullText, System.currentTimeMillis() - startTime)
                 chatHistory.add(ChatTurn("user", userMessage))
                 chatHistory.add(ChatTurn("assistant", fullText))
+
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -432,10 +461,19 @@ class MainViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Returns true when [text] ends with a sentence-terminal character and is long
-     * enough to rule out common abbreviations (e.g. "U.S.", "Dr.").
-     */
+    // ── Private helpers ───────────────────────────────────────────────────────
+
+    private fun audioStreamFor(provider: SttProvider): Flow<ShortArray> =
+        if (provider == SttProvider.GOOGLE) {
+            // Google's SpeechRecognizer manages the microphone internally;
+            // the audio stream parameter is unused for this engine.
+            emptyFlow()
+        } else {
+            audioRecorder.startRecording()
+                .takeWhile { isRecordingFlow.value }
+                .map { bytes -> bytes.toPcmShortArray() }
+        }
+
     private fun endsWithSentenceBoundary(text: String): Boolean {
         val trimmed = text.trimEnd()
         if (trimmed.length < 10) return false
@@ -461,40 +499,21 @@ sealed interface MainUiState {
 }
 
 sealed interface LlmUiState {
-    /** No LLM call in progress; card is shown in placeholder state. */
     data object Idle : LlmUiState
-
-    /** Waiting for the API to respond. */
     data object Thinking : LlmUiState
-
-    /** Response received successfully. */
     data class Response(val text: String, val latencyMs: Long) : LlmUiState
-
-    /** An error occurred during the LLM call. */
     data class Error(val message: String) : LlmUiState
 }
 
 sealed interface TtsUiState {
-    /** No TTS playback in progress. */
     data object Idle : TtsUiState
-
-    /** Audio is currently being synthesised or played. */
     data object Playing : TtsUiState
-
-    /** An error occurred during TTS synthesis or playback. */
     data class Error(val message: String) : TtsUiState
 }
 
 sealed interface RealtimeUiState {
-    /** No active session. */
     data object Idle : RealtimeUiState
-
-    /** WebSocket handshake in progress. */
     data object Connecting : RealtimeUiState
-
-    /** Session is open and ready to stream audio. */
     data object Connected : RealtimeUiState
-
-    /** Connection failed or was lost unexpectedly. */
     data class Error(val message: String) : RealtimeUiState
 }
